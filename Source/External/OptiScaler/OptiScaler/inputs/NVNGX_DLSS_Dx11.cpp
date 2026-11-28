@@ -812,6 +812,9 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
         Hudfix_Dx11::SetSkipStatus(false);
 
     auto upscaler = deviceContext->GetUpscalerType();
+    if (!upscaleResult)
+        LOG_ERROR("DX11 upscale failed for {0}, Luma will show the unscaled scene", UpscalerDisplayName(upscaler));
+
     if (!upscaleResult && !deviceContext->IsInited() &&
         (upscaler == Upscaler::XeSS || upscaler == Upscaler::XeSS_on12 || upscaler == Upscaler::DLSS ||
          upscaler == Upscaler::DLSS_on12 || upscaler == Upscaler::FFX_on12))
@@ -821,7 +824,10 @@ NVSDK_NGX_API NVSDK_NGX_Result NVSDK_NGX_D3D11_EvaluateFeature(ID3D11DeviceConte
         state.changeBackend[handleId] = true;
     }
 
-    return NVSDK_NGX_Result_Success;
+    // Luma uses this result to decide whether to sample the upscaled resolve texture or fall back
+    // to the original scene. OptiScaler used to return success even when Evaluate() failed, which
+    // left Luma sampling an unwritten texture and showing a frozen/black 3D image on Wine/Proton.
+    return upscaleResult ? NVSDK_NGX_Result_Success : NVSDK_NGX_Result_Fail;
 }
 
 #pragma endregion

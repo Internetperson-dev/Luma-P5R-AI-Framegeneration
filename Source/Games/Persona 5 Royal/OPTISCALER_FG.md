@@ -21,7 +21,7 @@ Extract a release ZIP into the P5R folder. The package already contains Luma, Op
 | Luma option | What it controls |
 |---|---|
 | Mode | `Off`, `Upscaling only`, `Frame generation only`, `Upscaling + frame generation` |
-| FG backend | FSR FG, DLSS FG or XeSS FG (`[FrameGen] FGOutput`) |
+| FG backend | FSR FG or DLSS FG (`[FrameGen] FGOutput`); XeSS is upscaling-only |
 | OptiScaler upscaler | The SR model OptiScaler substitutes for Luma's NGX call (`[Upscalers] Dx11Upscaler`) |
 | Low latency | `Off`, `Auto`, NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL (`[fakenvapi]`) |
 
@@ -41,7 +41,12 @@ the DLSS SR dispatch that OptiScaler intercepts:
 - `Upscaling + frame generation` enables both with normal P5R render scaling.
 
 The **OptiScaler upscaler** option still replaces the visual SR model with FSR or XeSS while Luma
-performs the NGX dispatch.
+performs the NGX dispatch. The FSR choice writes `Dx11Upscaler=fsr22`, which uses OptiScaler's
+native DX11 FSR 2.2 backend instead of the DX11-on-DX12 FFX path that is fragile under Wine/Proton.
+XeSS is only an upscaler here: the old **XeSS Frame Generation** option
+was removed because that output mode is not reliable in this package. Saved `XeFG` settings are
+migrated to FSR FG on load. Luma's separate **Super Resolution** combo is read-only in this build so
+it cannot disagree with the upscaler shown in OptiScaler's own menu.
 
 The equivalent manual configuration is:
 
@@ -76,6 +81,12 @@ ForceReflex=0
 
 Notes:
 
+- `CreateD3D12DeviceForLuma` and `DontUseNTShared` are shipped as defaults in `OptiScaler.ini`.
+  Luma no longer rewrites them on every launch, so changes made in OptiScaler's own menu survive.
+- If OptiScaler reports an upscaler failure, Luma shows the original unscaled scene instead of
+  sampling an unwritten texture; this avoids the frozen/black 3D frame seen on some Wine/Proton
+  setups. To capture the backend-specific error, add `LogToFile=true` and `LogLevel=1` under
+  `[Log]` in `OptiScaler.ini` before launching.
 - `Auto` latency selects Reflex on NVIDIA, Anti-Lag 2 on AMD RDNA and XeLL on Intel. Anti-Lag 2
   requires an RDNA GPU; XeLL needs Intel's low-latency runtime. NVIDIA "Boost" behaviour is
   driver-side and follows an enabled Reflex mode.

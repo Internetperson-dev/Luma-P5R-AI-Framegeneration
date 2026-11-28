@@ -198,7 +198,9 @@ namespace OptiScalerBridge
    static FrameGeneration FrameGenerationFromString(const std::wstring& value)
    {
       if (value == L"DLSSG") return FrameGeneration::DLSSG;
-      if (value == L"XeFG") return FrameGeneration::XeFG;
+      // XeSS frame generation is no longer offered in the Luma UI. Migrate old configs to the
+      // default FSR FG backend instead of silently re-enabling an unsupported output mode.
+       if (value == L"XeFG") return FrameGeneration::FSRFG;
       if (value == L"FSRFG") return FrameGeneration::FSRFG;
       return FrameGeneration::Off;
    }
@@ -263,7 +265,8 @@ namespace OptiScalerBridge
       const wchar_t* upscaler = L"dlss";
       switch (s_upscaler_model)
       {
-      case UpscalerModel::FSR: upscaler = L"ffx"; break;
+      // Native DX11 FSR 2.2 avoids OptiScaler's DX11-on-DX12 FFX path, which is fragile under Wine.
+      case UpscalerModel::FSR: upscaler = L"fsr22"; break;
       case UpscalerModel::XeSS: upscaler = L"xess"; break;
       case UpscalerModel::DLSS: break;
       }
@@ -299,9 +302,8 @@ namespace OptiScalerBridge
       WriteIni(L"Inputs", L"EnableDlssInputs", L"true");
       WriteIni(L"Upscalers", L"Dx11Upscaler", upscaler);
 
-      // Keep the Luma DX11/DX12 handoff deterministic in the package that ships both projects.
-      WriteIni(L"Hotfix", L"CreateD3D12DeviceForLuma", L"true");
-      WriteIni(L"Dx11withDx12", L"DontUseNTShared", L"true");
+      // The DX11/DX12 handoff compatibility flags are shipped as defaults in OptiScaler.ini and
+      // can be changed in OptiScaler's own menu. Do not overwrite them on every Luma settings load.
 
       WriteIni(L"FrameGen", L"Enabled", effective_fg == FrameGeneration::Off ? L"false" : L"true");
       WriteIni(L"FrameGen", L"FGInput", L"Upscaler");
@@ -369,7 +371,11 @@ namespace OptiScalerBridge
           frame_generation >= static_cast<int>(FrameGeneration::Off) &&
           frame_generation <= static_cast<int>(FrameGeneration::XeFG))
       {
-         s_frame_generation = static_cast<FrameGeneration>(frame_generation);
+         // "XeSS Frame Generation" was removed from the Luma UI. XeSS is still available as an
+         // upscaler, but the old FG value must not survive a config load.
+          s_frame_generation = frame_generation == static_cast<int>(FrameGeneration::XeFG)
+             ? FrameGeneration::FSRFG
+             : static_cast<FrameGeneration>(frame_generation);
       }
       else
       {
@@ -421,16 +427,16 @@ namespace OptiScalerBridge
          ImGui::SetTooltip("This is the only mode control you need. Luma automatically selects the DLSS SR dispatch OptiScaler intercepts.\nFrame generation only uses DLAA when P5R is rendering at output resolution.");
       }
 
-      int frame_generation = static_cast<int>(s_frame_generation == FrameGeneration::Off ? FrameGeneration::FSRFG : s_frame_generation) - 1;
-      static const char* frame_generation_items[] = { "FSR Frame Generation", "DLSS Frame Generation", "XeSS Frame Generation" };
+      int frame_generation = s_frame_generation == FrameGeneration::DLSSG ? 1 : 0;
+      static const char* frame_generation_items[] = { "FSR Frame Generation", "DLSS Frame Generation" };
       if (ImGui::Combo("FG backend", &frame_generation, frame_generation_items, static_cast<int>(std::size(frame_generation_items))))
       {
-         s_frame_generation = static_cast<FrameGeneration>(frame_generation + 1);
+         s_frame_generation = frame_generation == 1 ? FrameGeneration::DLSSG : FrameGeneration::FSRFG;
          ApplySettings();
       }
       if (ImGui::IsItemHovered())
       {
-         ImGui::SetTooltip("OptiScaler generates the extra frames from Luma's depth, motion vectors and HUDless scene colour.");
+         ImGui::SetTooltip("OptiScaler generates the extra frames from Luma's depth, motion vectors and HUDless scene colour.\nXeSS is available under 'OptiScaler upscaler'; it is not offered as a frame-generation backend.");
       }
 
       int upscaler_model = static_cast<int>(s_upscaler_model);
@@ -628,6 +634,9 @@ struct GameDeviceDataPersona5Royal final : public GameDeviceData
    ComPtr<ID3D11Texture2D> decoded_motion_vectors;
    ComPtr<ID3D11UnorderedAccessView> decoded_motion_vectors_uav;
    ComPtr<ID3D11Texture2D> resolve_texture;
+   ComPtr<ID3D11UnorderedAccessView> resolve_texture_uav;
+   ComPtr<ID3D11Texture2D> sr_output_probe_staging;
+   bool sr_output_probe_done = false;
    ComPtr<ID3D11Texture2D> merged_texture;
    ComPtr<ID3D11UnorderedAccessView> merged_texture_uav;
    ComPtr<ID3D11ShaderResourceView> merged_texture_srv;
@@ -790,6 +799,7 @@ public:
          cb_luma_global_settings.GameSettings.RenderScale = (float)width / (float)output_width;
          cb_luma_global_settings.GameSettings.InvRenderScale = 1.0f / cb_luma_global_settings.GameSettings.RenderScale;
          device_data.cb_luma_global_settings_dirty = true;
+         game_device_data.sr_output_probe_done = false;
          {
             D3D11_TEXTURE2D_DESC motion_vector_desc;
             motion_vector_desc.Width = width;
@@ -835,6 +845,27 @@ public:
             device->CreateTexture2D(&desc,
                nullptr,
                game_device_data.resolve_texture.put());
+
+            D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
+            uav_desc.Format = desc.Format;
+            uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+            uav_desc.Texture2D.MipSlice = 0;
+            device->CreateUnorderedAccessView(game_device_data.resolve_texture.get(),
+               &uav_desc,
+               game_device_data.resolve_texture_uav.put());
+
+            // One-time readback target used to prove the SR backend actually wrote the resolve
+            // texture. OptiScaler can report success without producing output on Wine/Proton.
+            D3D11_TEXTURE2D_DESC staging_desc = desc;
+            staging_desc.Width = 2;
+            staging_desc.Height = 2;
+            staging_desc.Usage = D3D11_USAGE_STAGING;
+            staging_desc.BindFlags = 0;
+            staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            staging_desc.MiscFlags = 0;
+            device->CreateTexture2D(&staging_desc,
+               nullptr,
+               game_device_data.sr_output_probe_staging.put());
          }
          {
             D3D11_TEXTURE2D_DESC desc;
@@ -1511,6 +1542,60 @@ public:
       device_data.has_drawn_main_post_processing = false;
    }
 
+#if ENABLE_SR
+   static constexpr uint32_t sr_output_sentinel = 0xDEADBEEF;
+
+   static void ClearSrOutputForProbe(ID3D11DeviceContext* context, GameDeviceDataPersona5Royal& game_device_data)
+   {
+      if (!game_device_data.resolve_texture_uav || game_device_data.sr_output_probe_done)
+         return;
+
+      const UINT sentinel[4] = {sr_output_sentinel, sr_output_sentinel, sr_output_sentinel, sr_output_sentinel};
+      context->ClearUnorderedAccessViewUint(game_device_data.resolve_texture_uav.get(), sentinel);
+   }
+
+   static bool ProbeSrOutputWasWritten(ID3D11DeviceContext* context, GameDeviceDataPersona5Royal& game_device_data)
+   {
+      if (!game_device_data.resolve_texture || !game_device_data.sr_output_probe_staging)
+         return true; // No probe available, trust the backend's return value.
+
+      D3D11_TEXTURE2D_DESC staging_desc;
+      game_device_data.sr_output_probe_staging->GetDesc(&staging_desc);
+
+      D3D11_BOX source_box = {};
+      source_box.left = 0;
+      source_box.top = 0;
+      source_box.front = 0;
+      source_box.right = staging_desc.Width;
+      source_box.bottom = staging_desc.Height;
+      source_box.back = 1;
+
+      context->CopySubresourceRegion(game_device_data.sr_output_probe_staging.get(), 0, 0, 0, 0,
+         game_device_data.resolve_texture.get(), 0, &source_box);
+
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      if (FAILED(context->Map(game_device_data.sr_output_probe_staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+         return true; // Inconclusive, do not break a working backend.
+
+      bool written = false;
+      const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+      for (UINT y = 0; y < staging_desc.Height && !written; ++y)
+      {
+         const auto* row = reinterpret_cast<const uint32_t*>(pixels + y * mapped.RowPitch);
+         for (UINT x = 0; x < staging_desc.Width; ++x)
+         {
+            if (row[x] != sr_output_sentinel)
+            {
+               written = true;
+               break;
+            }
+         }
+      }
+      context->Unmap(game_device_data.sr_output_probe_staging.get(), 0);
+      return written;
+   }
+#endif
+
    static void OnExecuteSecondaryCommandList(reshade::api::command_list* cmd_list, reshade::api::command_list* secondary_cmd_list)
    {
       ComPtr<ID3D11DeviceContext> native_device_context;
@@ -1599,7 +1684,33 @@ public:
                draw_data.vert_fov = game_device_data.fov;
                draw_data.reset = device_data.force_reset_sr;
 
+               const bool probe_sr_output = !game_device_data.sr_output_probe_done;
+               if (probe_sr_output)
+                  ClearSrOutputForProbe(native_device_context.get(), game_device_data);
+
                upscale_succeeded = sr_implementations[device_data.sr_type]->Draw(sr_instance_data, native_device_context.get(), draw_data);
+
+               // Some OptiScaler paths return NGX success without writing the caller's output
+               // texture. Prove the first real output before trusting resolve_texture.
+               if (upscale_succeeded && probe_sr_output)
+               {
+                  if (ProbeSrOutputWasWritten(native_device_context.get(), game_device_data))
+                  {
+                     game_device_data.sr_output_probe_done = true;
+                  }
+                  else
+                  {
+                     upscale_succeeded = false;
+                     static bool warned = false;
+                     if (!warned)
+                     {
+                        warned = true;
+                        reshade::log::message(reshade::log::level::warning,
+                           "[Luma] SR backend reported success but did not write its output texture; showing the unscaled scene instead.");
+                     }
+                  }
+               }
+
                game_device_data.has_drawn_upscaling = upscale_succeeded;
                device_data.has_drawn_sr = upscale_succeeded;
 

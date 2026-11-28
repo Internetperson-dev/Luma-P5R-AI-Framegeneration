@@ -10463,8 +10463,27 @@ namespace
                selected_sr_user_type = xess_name; break;
             }
 
+#if GAME_PERSONA_5_ROYAL
+            // This build controls SR through the OptiScaler integration panel. The label follows
+            // the user's visible selection so it cannot disagree with OptiScaler's own menu.
+            int opti_upscaler_model = 0;
+            reshade::get_config_value(runtime, NAME, "OptiUpscalerModel", opti_upscaler_model);
+            switch (opti_upscaler_model)
+            {
+            case 1: selected_sr_user_type = "FSR (OptiScaler)"; break;
+            case 2: selected_sr_user_type = "XeSS (OptiScaler)"; break;
+            case 0:
+            default: selected_sr_user_type = "DLSS (OptiScaler)"; break;
+            }
+#endif
+
             SR::Type sr_type = device_data.sr_type;
 
+#if GAME_PERSONA_5_ROYAL
+            // Leave the NGX dispatch on DLSS for OptiScaler to intercept; changing it here would
+            // bypass the upscaler selected in the OptiScaler integration panel.
+            ImGui::BeginDisabled();
+#endif
             // Note: if we reached here, it's guaranteed that the selected SR type is supported
             if (ImGui::BeginCombo("Super Resolution", selected_sr_user_type))
             {
@@ -10507,9 +10526,16 @@ namespace
 #endif
                ImGui::EndCombo();
             }
+#if GAME_PERSONA_5_ROYAL
+            ImGui::EndDisabled();
+#endif
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             {
+#if GAME_PERSONA_5_ROYAL
+               ImGui::SetTooltip("Managed by the OptiScaler integration panel.\nLuma always performs the DLSS NGX dispatch that OptiScaler intercepts; change the visual upscaler in the 'OptiScaler upscaler' combo below.");
+#else
                ImGui::SetTooltip("This replaces the game's native AA and dynamic resolution scaling implementations.\n%sA tick will appear here when it's engaged and a warning will appear if it failed.\n\nSome Super Resolution techniques might only be supported on specific hardware.", sr_game_tooltip);
+#endif
             }
 
             ImGui::SameLine();

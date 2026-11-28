@@ -15,12 +15,15 @@ OptiScaler is GPL-3.0. Its upstream source, license and provenance are included 
 ## Known issues
 
 - **HDR on Linux/Proton:** see [Luma HDR10+ queries](#known-linuxproton-limitation-luma-hdr10-queries) below.
-- **FSR 3 on Linux/Proton:** Luma now sizes the FidelityFX scratch buffer for the full FSR3 context,
-  refuses to dispatch without a valid context, logs failures in `ReShade.log`, and falls back to the
-  unscaled scene image if a dispatch fails. A failed SR pass should therefore no longer leave a
-  frozen 3D frame. If FSR3 context creation fails, install the Visual C++ 2015-2022 and `msvcrt40`
-  runtimes in the active Proton prefix and restart. DLSS or XeSS through OptiScaler remain available
-  if FSR3 still does not work on a given Proton version.
+- **Upscaling on Linux/Proton:** Luma sizes the FidelityFX scratch buffer for the full FSR3 context,
+  refuses to dispatch without a valid context, and logs failures in `ReShade.log`. OptiScaler now
+  reports an upscaler failure back to Luma instead of returning success with an unwritten output, so
+  a failed SR pass falls back to the original scene instead of leaving a frozen/black 3D frame. Luma
+  also performs a one-time readback of the first SR output to catch backends that still report
+  success without writing it. If
+  FSR3 context creation fails, install the Visual C++ 2015-2022 and `msvcrt40` runtimes in the active
+  Proton prefix and restart. DLSS or XeSS through OptiScaler remain available if FSR3 still does not
+  work on a given Proton version.
 
 ## Build on Windows
 
@@ -65,7 +68,7 @@ Luma's **Settings** tab is now the only control surface. Its **OptiScaler integr
 exposes:
 
 - Mode: Off / Upscaling only / Frame generation only / Upscaling + frame generation
-- FG backend: FSR FG / DLSS FG / XeSS FG
+- FG backend: FSR FG / DLSS FG (XeSS is upscaling only)
 - OptiScaler upscaler: DLSS / FSR / XeSS
 - Low latency: Off / Auto / Reflex / Anti-Lag 2 / XeLL
 
@@ -73,7 +76,9 @@ Luma automatically selects the DLSS SR dispatch that OptiScaler intercepts, so t
 Super Resolution menu does not need to be touched. Choices are saved in `ReShade.ini` and written
 to `OptiScaler.ini` automatically. Luma prompts to restart the game when any of these options
 change; choosing **Yes** closes the game immediately, while **No** keeps the saved settings for the
-next launch. The equivalent manual `OptiScaler.ini` settings are:
+next launch. The DX11/DX12 compatibility flags below are shipped defaults; Luma no longer rewrites
+them on every launch, so changes made in OptiScaler's own menu are preserved. The equivalent manual
+`OptiScaler.ini` settings are:
 
 ```ini
 [Plugins]
