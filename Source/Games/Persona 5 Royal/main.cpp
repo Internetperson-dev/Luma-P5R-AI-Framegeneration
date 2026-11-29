@@ -494,6 +494,18 @@ namespace
    // responsible for the black SR scene. Defaults keep the shipping behaviour.
    bool g_sr_force_sdr_color = false;
    bool g_sr_target_swapchain_only = false;
+   bool g_diagnostic_allow_fullscreen_state = false;
+
+   static void LogSrCreationResult(HRESULT hr, const char* what)
+   {
+      if (FAILED(hr))
+      {
+         std::ostringstream message;
+         message << "[Luma] SR D3D11 creation failed: " << what << ", hr=0x"
+            << std::hex << static_cast<uint32_t>(hr);
+         reshade::log::message(reshade::log::level::error, message.str().c_str());
+      }
+   }
 
    float2 projection_jitters = {0, 0};
    ShaderHashesList shader_hashes_light;
@@ -716,11 +728,16 @@ public:
 
       reshade::get_config_value(nullptr, NAME, "DiagnosticSrForceSdrColor", g_sr_force_sdr_color);
       reshade::get_config_value(nullptr, NAME, "DiagnosticSrTargetSwapchainOnly", g_sr_target_swapchain_only);
+      reshade::get_config_value(nullptr, NAME, "DiagnosticAllowFullscreenState", g_diagnostic_allow_fullscreen_state);
+      // Luma normally suppresses exclusive fullscreen to keep its swapchain hooks simple.
+      // On Wine that suppression forces a resize path which may be the source of the
+      // black-SR scene; this switch lets us A/B real fullscreen without changing defaults.
+      prevent_fullscreen_state = !g_diagnostic_allow_fullscreen_state;
 
       OptiScalerBridge::LoadSettings();
    }
 
-   void OnInitSwapchain(reshade::api::swapchain* swapchain) override
+   void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) override
    {
       auto& device_data = *swapchain->get_device()->get_private_data<DeviceData>();
       auto& game_device_data = GetGameDeviceData(device_data);
@@ -741,6 +758,7 @@ public:
       std::ostringstream swapchain_message;
       swapchain_message << "[Luma] Swapchain init: swapchain=" << game_device_data.swapchain_resolution.x << 'x' << game_device_data.swapchain_resolution.y
          << ", target=" << game_device_data.target_resolution.x << 'x' << game_device_data.target_resolution.y
+         << ", resize=" << (resize ? "true" : "false")
          << ", forceSwapchainTarget=" << (g_sr_target_swapchain_only ? "true" : "false");
       reshade::log::message(reshade::log::level::info, swapchain_message.str().c_str());
    }
@@ -780,6 +798,23 @@ public:
 
       D3D11_TEXTURE2D_DESC target_desc;
       game_device_data.source_color->GetDesc(&target_desc);
+
+      UINT format_support = 0;
+      if (SUCCEEDED(device->CheckFormatSupport(target_desc.Format, &format_support)))
+      {
+         std::ostringstream format_message;
+         format_message << "[Luma] SR source format support: format=" << target_desc.Format
+            << ", mask=0x" << std::hex << format_support << std::dec
+            << ", texture2d=" << ((format_support & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0)
+            << ", shaderSample=" << ((format_support & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0)
+            << ", renderTarget=" << ((format_support & D3D11_FORMAT_SUPPORT_RENDER_TARGET) != 0)
+            << ", typedUav=" << ((format_support & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) != 0);
+         reshade::log::message(reshade::log::level::info, format_message.str().c_str());
+      }
+      else
+      {
+         reshade::log::message(reshade::log::level::warning, "[Luma] SR source format support query failed");
+      }
 
       uint32_t width = target_desc.Width;
       uint32_t height = target_desc.Height;
@@ -829,9 +864,9 @@ public:
             motion_vector_desc.MiscFlags = 0;
             motion_vector_desc.MipLevels = 1;
 
-            device->CreateTexture2D(&motion_vector_desc,
+            LogSrCreationResult(device->CreateTexture2D(&motion_vector_desc,
                nullptr,
-               game_device_data.decoded_motion_vectors.put());
+               game_device_data.decoded_motion_vectors.put()), "motion vector texture");
          }
          {
             D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc;
@@ -839,9 +874,9 @@ public:
             uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
             uav_desc.Texture2D.MipSlice = 0;
 
-            device->CreateUnorderedAccessView(game_device_data.decoded_motion_vectors.get(),
+            LogSrCreationResult(device->CreateUnorderedAccessView(game_device_data.decoded_motion_vectors.get(),
                &uav_desc,
-               game_device_data.decoded_motion_vectors_uav.put());
+               game_device_data.decoded_motion_vectors_uav.put()), "motion vector UAV");
          }
          {
             D3D11_TEXTURE2D_DESC desc;
@@ -857,17 +892,17 @@ public:
             desc.MiscFlags = 0;
             desc.MipLevels = 1;
 
-            device->CreateTexture2D(&desc,
+            LogSrCreationResult(device->CreateTexture2D(&desc,
                nullptr,
-               game_device_data.resolve_texture.put());
+               game_device_data.resolve_texture.put()), "resolve texture");
 
             D3D11_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
             uav_desc.Format = desc.Format;
             uav_desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
             uav_desc.Texture2D.MipSlice = 0;
-            device->CreateUnorderedAccessView(game_device_data.resolve_texture.get(),
+            LogSrCreationResult(device->CreateUnorderedAccessView(game_device_data.resolve_texture.get(),
                &uav_desc,
-               game_device_data.resolve_texture_uav.put());
+               game_device_data.resolve_texture_uav.put()), "resolve UAV");
 
             // One-time readback target used to prove the SR backend actually wrote the resolve
             // texture. OptiScaler can report success without producing output on Wine/Proton.
@@ -878,16 +913,16 @@ public:
             staging_desc.BindFlags = 0;
             staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             staging_desc.MiscFlags = 0;
-            device->CreateTexture2D(&staging_desc,
+            LogSrCreationResult(device->CreateTexture2D(&staging_desc,
                nullptr,
-               game_device_data.sr_output_probe_staging.put());
+               game_device_data.sr_output_probe_staging.put()), "raw probe staging texture");
 
             // Small readback target for a few samples spread over the texture. The old 2x2
             // sentinel probe only proved that *something* changed; black output changed it too.
             staging_desc.Width = staging_desc.Height = 4;
-            device->CreateTexture2D(&staging_desc,
+            LogSrCreationResult(device->CreateTexture2D(&staging_desc,
                nullptr,
-               game_device_data.sr_content_probe_staging.put());
+               game_device_data.sr_content_probe_staging.put()), "content probe staging texture");
          }
          {
             D3D11_TEXTURE2D_DESC desc;
@@ -903,9 +938,9 @@ public:
             desc.MiscFlags = 0;
             desc.MipLevels = 1;
 
-            device->CreateTexture2D(&desc,
+            LogSrCreationResult(device->CreateTexture2D(&desc,
                nullptr,
-               game_device_data.merged_texture.put());
+               game_device_data.merged_texture.put()), "merged texture");
          }
          {
             D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc;
@@ -914,9 +949,9 @@ public:
             srv_desc.Texture2D.MostDetailedMip = 0;
             srv_desc.Texture2D.MipLevels = 1;
 
-            device->CreateShaderResourceView(game_device_data.merged_texture.get(),
+            LogSrCreationResult(device->CreateShaderResourceView(game_device_data.merged_texture.get(),
                &srv_desc,
-               game_device_data.merged_texture_srv.put());
+               game_device_data.merged_texture_srv.put()), "merged SRV");
          }
          {
             D3D11_RENDER_TARGET_VIEW_DESC rtv_desc;
@@ -924,9 +959,9 @@ public:
             rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
             rtv_desc.Texture2D.MipSlice = 0;
 
-            device->CreateRenderTargetView(game_device_data.merged_texture.get(),
+            LogSrCreationResult(device->CreateRenderTargetView(game_device_data.merged_texture.get(),
                &rtv_desc,
-               game_device_data.merged_texture_rtv.put());
+               game_device_data.merged_texture_rtv.put()), "merged RTV");
          }
          {
             D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc;
@@ -934,9 +969,9 @@ public:
             uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
             uavDesc.Texture2D.MipSlice = 0;
 
-            device->CreateUnorderedAccessView(game_device_data.merged_texture.get(),
+            LogSrCreationResult(device->CreateUnorderedAccessView(game_device_data.merged_texture.get(),
                &uavDesc,
-               game_device_data.merged_texture_uav.put());
+               game_device_data.merged_texture_uav.put()), "merged UAV");
          }
 
          game_device_data.replacement_textures.clear();
@@ -1827,6 +1862,18 @@ public:
                return;
             }
 
+            // The partial command list leaves its render targets and depth-stencil bound on the
+            // immediate context. The SR backend immediately binds those same textures as shader
+            // resources, and the probe copies from the color texture. D3D11 forbids using a
+            // resource as an input while it is still bound as an output; Wine/DXVK enforce that
+            // more strictly than Windows drivers and the 3D scene ends up black. Detach the game's
+            // outputs while Luma runs its compute passes, then restore them before the game's
+            // remainder command list executes.
+            ID3D11RenderTargetView* game_rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+            ID3D11DepthStencilView* game_dsv = nullptr;
+            native_device_context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, game_rtvs, &game_dsv);
+            native_device_context->OMSetRenderTargets(0, nullptr, nullptr);
+
             CommandListData& cmd_list_data = *cmd_list->get_private_data<CommandListData>();
             SetLumaConstantBuffers(native_device_context.get(), cmd_list_data, device_data, reshade::api::shader_stage::compute, LumaConstantBufferType::LumaSettings);
 
@@ -2055,6 +2102,8 @@ public:
                   native_device_context->CopySubresourceRegion(game_device_data.source_color.get(), 0, 0, 0, 0, game_device_data.merged_texture.get(), 0, nullptr);
                }
             }
+
+            native_device_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, game_rtvs, game_dsv);
          }
       }
 

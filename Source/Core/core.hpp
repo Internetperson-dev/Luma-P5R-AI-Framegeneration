@@ -3163,7 +3163,7 @@ namespace
           callback.second();
       }
 
-      game->OnInitSwapchain(swapchain);
+      game->OnInitSwapchain(swapchain, resize);
    }
 
    void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize)

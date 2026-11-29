@@ -34,7 +34,7 @@ public:
    // The mod initialized. Avoid locking mutexes in here.
    virtual void OnInit(bool async) {}
    virtual void OnInitDevice(ID3D11Device* native_device, DeviceData& device_data) {}
-   virtual void OnInitSwapchain(reshade::api::swapchain* swapchain) {}
+   virtual void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {}
    // You can create and "append" your custom device data here
    virtual void OnCreateDevice(ID3D11Device* native_device, DeviceData& device_data)
    {
