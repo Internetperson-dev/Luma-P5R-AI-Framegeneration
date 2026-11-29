@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cwctype>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <tlhelp32.h>
 
@@ -1706,17 +1707,27 @@ public:
                   {
                      probe_logged = true;
                      const std::wstring backend_wide = OptiScalerBridge::ReadIni(L"Upscalers", L"Dx11Upscaler");
-                     const std::string backend(backend_wide.begin(), backend_wide.end());
+                     std::string backend;
+                     backend.reserve(backend_wide.size());
+                     for (wchar_t character : backend_wide)
+                     {
+                        backend.push_back(character < 128 ? static_cast<char>(character) : '?');
+                     }
+
+                     std::ostringstream probe_message;
+                     probe_message << "[Luma] SR output probe: backend=" << backend
+                        << ", backendResult=" << (backend_succeeded ? "success" : "failure")
+                        << ", outputWritten=" << (output_written ? "true" : "false")
+                        << ", render=" << game_device_data.render_resolution.x << 'x' << game_device_data.render_resolution.y
+                        << ", output=" << game_device_data.upscale_resolution.x << 'x' << game_device_data.upscale_resolution.y
+                        << ", srType=" << static_cast<int>(device_data.sr_type);
+                     if (!output_written)
+                     {
+                        probe_message << "; showing the unscaled scene instead";
+                     }
+
                      const auto level = output_written ? reshade::log::level::info : reshade::log::level::warning;
-                     reshade::log::message(level,
-                        "[Luma] SR output probe: backend=%s, backendResult=%s, outputWritten=%s, render=%ux%u, output=%ux%u, srType=%d%s",
-                        backend.c_str(),
-                        backend_succeeded ? "success" : "failure",
-                        output_written ? "true" : "false",
-                        game_device_data.render_resolution.x, game_device_data.render_resolution.y,
-                        game_device_data.upscale_resolution.x, game_device_data.upscale_resolution.y,
-                        static_cast<int>(device_data.sr_type),
-                        output_written ? "" : "; showing the unscaled scene instead");
+                     reshade::log::message(level, probe_message.str().c_str());
                   }
                }
                else if (game_device_data.sr_output_probe_failed)
