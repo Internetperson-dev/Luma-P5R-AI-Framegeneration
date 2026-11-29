@@ -43,7 +43,7 @@ namespace Display
 			return isWine;
 		}
 
-		// HDR10+ NVAPI display queries and advanced display-color info 2 queries are
+		// Luma's HDR10+ NVAPI display queries and advanced-color display queries are
 		// broken/unimplemented under Wine/Proton, so skip them and log once.
 		static bool ShouldSkipBrokenWineHDRQueries()
 		{
@@ -55,7 +55,7 @@ namespace Display
 			static const bool warned = []
 			{
 				reshade::log::message(reshade::log::level::warning,
-					"[Luma] Wine/Proton detected: HDR10+ NVAPI display queries and advanced display-color info 2 queries are skipped because they are broken/unimplemented; using legacy display-state detection where available.");
+					"[Luma] Wine/Proton detected: Luma HDR10+ NVAPI display queries and advanced-color display queries are skipped because they are broken/unimplemented; using swapchain display-state detection where available.");
 				return true;
 			}();
 			(void)warned;
@@ -522,6 +522,13 @@ namespace Display
 
 	bool GetColorInfo(HWND hwnd, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO& outColorInfo, HMONITOR fallbackMonitor = 0)
 	{
+		// Wine's semi-stub for DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO can
+		// recurse into CreateDXGIFactory and overflow the stack during swapchain init.
+		if (ShouldSkipBrokenWineHDRQueries())
+		{
+			return false;
+		}
+
 		DISPLAYCONFIG_PATH_INFO pathInfo{};
 		if (GetDisplayConfigPathInfo(hwnd, fallbackMonitor, pathInfo))
 		{
@@ -604,8 +611,8 @@ namespace Display
 
 		// Older Windows versions need to fall back to a simpler implementation.
 		// Note: from Windows 11 22H2 (build 22621), "Advanced Color" can also be enabled in SDR, so this returns false positives there (until 24H2, where the check above succeeds).
-		// Wine/Proton only implement this legacy query (from "DXVK_HDR" or the compositor HDR state), so we always use it there.
-		// The swapchain fallback below can't work on DXVK, as its output only reports HDR after a swapchain set an HDR color space.
+		// Wine/Proton only implement this legacy query, but it is semi-stubbed and can crash
+		// during swapchain init, so it is skipped above and the swapchain fallback is used.
 		DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO colorInfo{};
 		if ((ENABLE_LEGACY_ADVANCED_COLOR || ShouldSkipBrokenWineHDRQueries()) && GetColorInfo(hwnd, colorInfo, fallbackMonitor))
 		{

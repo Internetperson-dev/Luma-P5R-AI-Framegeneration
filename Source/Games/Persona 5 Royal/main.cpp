@@ -495,6 +495,11 @@ namespace
    bool g_sr_force_sdr_color = false;
    bool g_sr_target_swapchain_only = false;
    bool g_diagnostic_allow_fullscreen_state = false;
+   // Legacy behaviour bound merged_texture as both the compute output and the game's
+   // postprocess render target. Wine/DXVK can drop that aliased write, which shows up
+   // as black 3D while the UI keeps drawing. Route postprocess writes to a separate
+   // replacement texture by default; this switch restores the old path for A/B tests.
+   bool g_sr_legacy_merged_rtv = false;
 
    static void LogSrCreationResult(HRESULT hr, const char* what)
    {
@@ -729,6 +734,7 @@ public:
       reshade::get_config_value(nullptr, NAME, "DiagnosticSrForceSdrColor", g_sr_force_sdr_color);
       reshade::get_config_value(nullptr, NAME, "DiagnosticSrTargetSwapchainOnly", g_sr_target_swapchain_only);
       reshade::get_config_value(nullptr, NAME, "DiagnosticAllowFullscreenState", g_diagnostic_allow_fullscreen_state);
+      reshade::get_config_value(nullptr, NAME, "DiagnosticSrLegacyMergedRtv", g_sr_legacy_merged_rtv);
       // Luma normally suppresses exclusive fullscreen to keep its swapchain hooks simple.
       // On Wine that suppression forces a resize path which may be the source of the
       // black-SR scene; this switch lets us A/B real fullscreen without changing defaults.
@@ -1061,6 +1067,29 @@ public:
       return replacement_texture.rtv.get();
    }
 
+   ID3D11RenderTargetView* GetPostProcessRtvForSourceColor(GameDeviceDataPersona5Royal& game_device_data, uint2& resolution)
+   {
+      // merged_texture is written by Luma's compute merge. Binding that same texture as a
+      // game render target while later passes sample it is a D3D11 hazard and Wine/DXVK
+      // can resolve it by dropping the compute write. Give the game a normal render
+      // target instead and let the replacement mapping carry it through the rest of the
+      // postprocess chain.
+      if (g_sr_legacy_merged_rtv)
+      {
+         resolution = {game_device_data.upscale_resolution.x, game_device_data.upscale_resolution.y};
+         return game_device_data.merged_texture_rtv.get();
+      }
+
+      D3D11_TEXTURE2D_DESC desc;
+      game_device_data.source_color->GetDesc(&desc);
+      desc.Width = game_device_data.upscale_resolution.x;
+      desc.Height = game_device_data.upscale_resolution.y;
+      desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+      resolution = {desc.Width, desc.Height};
+      return GetPostProcessRtv(desc, game_device_data.source_color.get(), game_device_data);
+   }
+
    ID3D11RenderTargetView* GetPostProcessRtvOutputRes(ID3D11RenderTargetView* rtv, GameDeviceDataPersona5Royal& game_device_data, uint2& resolution)
    {
       ComPtr<ID3D11Resource> resource;
@@ -1077,8 +1106,7 @@ public:
 
       if (resource.get() == (ID3D11Texture2D*)game_device_data.source_color.get())
       {
-         resolution = {game_device_data.upscale_resolution.x, game_device_data.upscale_resolution.y};
-         return game_device_data.merged_texture_rtv.get();
+         return GetPostProcessRtvForSourceColor(game_device_data, resolution);
       }
 
       ComPtr<ID3D11Texture2D> texture;
@@ -1111,8 +1139,7 @@ public:
 
       if (resource.get() == (ID3D11Texture2D*)game_device_data.source_color.get())
       {
-         resolution = {game_device_data.upscale_resolution.x, game_device_data.upscale_resolution.y};
-         return game_device_data.merged_texture_rtv.get();
+         return GetPostProcessRtvForSourceColor(game_device_data, resolution);
       }
 
       ComPtr<ID3D11Texture2D> texture;
@@ -1143,6 +1170,14 @@ public:
 
       if (resource.get() == (ID3D11Texture2D*)game_device_data.source_color.get())
       {
+         // When source_color is redirected to a replacement render target, later
+         // postprocess passes must sample that replacement, not the original merge
+         // result, or they will discard the work done by earlier postprocess passes.
+         if (!g_sr_legacy_merged_rtv && game_device_data.current_replacements.contains(game_device_data.source_color.get()))
+         {
+            auto& replacement = game_device_data.replacement_textures[game_device_data.current_replacements[game_device_data.source_color.get()]];
+            return replacement.srv.get();
+         }
          return game_device_data.merged_texture_srv.get();
       }
 
