@@ -1921,6 +1921,7 @@ public:
             }
 
             bool upscale_succeeded = false;
+            bool fallback_output_produced = false;
             {
                SR::SuperResolutionImpl::DrawData draw_data;
                draw_data.source_color = game_device_data.source_color.get();
@@ -1941,7 +1942,12 @@ public:
                // OptiScaler can report success without writing the caller's output texture, and a
                // backend/feature can change after the first successful probe. Re-check periodically
                // and whenever the output size changes, not just once for the whole session.
+               // While the backend is failing, probe every frame: Wine/OptiScaler can fail a
+               // dispatch during a fullscreen feature recreation and recover on the very next
+               // frame. Waiting 60 frames here leaves the scene black long after the backend is
+               // healthy again.
                const bool probe_sr_output = !game_device_data.sr_output_probe_done ||
+                  game_device_data.sr_output_probe_failed ||
                   (game_device_data.sr_output_probe_frame++ % 60) == 0 ||
                   game_device_data.sr_output_probe_width != game_device_data.upscale_resolution.x ||
                   game_device_data.sr_output_probe_height != game_device_data.upscale_resolution.y;
@@ -2036,6 +2042,10 @@ public:
                }
 
                game_device_data.has_drawn_upscaling = upscale_succeeded;
+               // The merge below still produces a full output texture when the backend
+               // fails, so downstream scale-chain logic must stay active. Clearing this
+               // on fallback made the manual postprocess redirection disagree with the
+               // core resource scaling and was another route to a black 3D scene.
                device_data.has_drawn_sr = upscale_succeeded;
 
                if (!upscale_succeeded)
@@ -2097,11 +2107,19 @@ public:
                // scene copy (3D turns black while the later UI passes remain visible).
                ClearSrComputeBindings(native_device_context.get());
 
+               // Even on a rejected backend output, this dispatch filled merged_texture with
+               // the original scene. That is a valid SR output for the rest of the pipeline;
+               // reporting SR as inactive here desynchronizes P5R's manual scaled
+               // postprocess bindings from core's resource scaling.
+               fallback_output_produced = !upscale_succeeded && color_srv && game_device_data.merged_texture_uav;
+
                if (game_device_data.render_resolution == game_device_data.upscale_resolution)
                {
                   native_device_context->CopySubresourceRegion(game_device_data.source_color.get(), 0, 0, 0, 0, game_device_data.merged_texture.get(), 0, nullptr);
                }
             }
+
+            device_data.has_drawn_sr = upscale_succeeded || fallback_output_produced;
 
             native_device_context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, game_rtvs, game_dsv);
          }
