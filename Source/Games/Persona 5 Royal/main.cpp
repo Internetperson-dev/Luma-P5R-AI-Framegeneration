@@ -489,6 +489,12 @@ namespace
 {
    uint32_t g_shadow_map_size_override = 0;
 
+   // Diagnostic switches. They are read from [Luma] in ReShade.ini and exist to isolate
+   // whether Linux' fullscreen swapchain resize or the hardcoded HDR colour flag is
+   // responsible for the black SR scene. Defaults keep the shipping behaviour.
+   bool g_sr_force_sdr_color = false;
+   bool g_sr_target_swapchain_only = false;
+
    float2 projection_jitters = {0, 0};
    ShaderHashesList shader_hashes_light;
    ShaderHashesList shader_hashes_bloom_select;
@@ -646,7 +652,9 @@ struct GameDeviceDataPersona5Royal final : public GameDeviceData
    uint2 render_resolution = {};
    uint2 upscale_resolution = {};
    uint2 target_resolution = {};
+   uint2 swapchain_resolution = {};
    uint2 last_viewport_size = {};
+   uint2 logged_viewport_size = {};
    float fov = 0.0f;
 
    // variables used to fix motion vectors on non-skinned moving objects
@@ -706,6 +714,9 @@ public:
          reshade::get_config_value(runtime, NAME, "shadow_map_size_override", g_shadow_map_size_override);
       }
 
+      reshade::get_config_value(nullptr, NAME, "DiagnosticSrForceSdrColor", g_sr_force_sdr_color);
+      reshade::get_config_value(nullptr, NAME, "DiagnosticSrTargetSwapchainOnly", g_sr_target_swapchain_only);
+
       OptiScalerBridge::LoadSettings();
    }
 
@@ -713,6 +724,7 @@ public:
    {
       auto& device_data = *swapchain->get_device()->get_private_data<DeviceData>();
       auto& game_device_data = GetGameDeviceData(device_data);
+      game_device_data.swapchain_resolution = {static_cast<uint32_t>(device_data.output_resolution.x), static_cast<uint32_t>(device_data.output_resolution.y)};
       game_device_data.target_resolution.x = device_data.output_resolution.x;
       game_device_data.target_resolution.y = device_data.output_resolution.y;
 
@@ -725,6 +737,12 @@ public:
       {
          game_device_data.target_resolution.x = (game_device_data.target_resolution.y / 9) * 16;
       }
+
+      std::ostringstream swapchain_message;
+      swapchain_message << "[Luma] Swapchain init: swapchain=" << game_device_data.swapchain_resolution.x << 'x' << game_device_data.swapchain_resolution.y
+         << ", target=" << game_device_data.target_resolution.x << 'x' << game_device_data.target_resolution.y
+         << ", forceSwapchainTarget=" << (g_sr_target_swapchain_only ? "true" : "false");
+      reshade::log::message(reshade::log::level::info, swapchain_message.str().c_str());
    }
 
    void OnInitDevice(ID3D11Device* native_device, DeviceData& device_data) override
@@ -769,11 +787,12 @@ public:
       uint32_t output_width;
       uint32_t output_height;
 
-      if (game_device_data.target_resolution.x > width &&
-          game_device_data.target_resolution.y > height)
+      const uint2 preferred_output = g_sr_target_swapchain_only ? game_device_data.swapchain_resolution : game_device_data.target_resolution;
+      if (preferred_output.x > width &&
+          preferred_output.y > height)
       {
-         output_width = game_device_data.target_resolution.x;
-         output_height = game_device_data.target_resolution.y;
+         output_width = preferred_output.x;
+         output_height = preferred_output.y;
       }
       else
       {
@@ -930,6 +949,21 @@ public:
          game_device_data.render_resolution.y = height;
          game_device_data.upscale_resolution.x = output_width;
          game_device_data.upscale_resolution.y = output_height;
+
+         std::ostringstream setup_message;
+         setup_message << "[Luma] SR setup: render=" << width << 'x' << height
+            << ", output=" << output_width << 'x' << output_height
+            << ", swapchain=" << game_device_data.swapchain_resolution.x << 'x' << game_device_data.swapchain_resolution.y
+            << ", target=" << game_device_data.target_resolution.x << 'x' << game_device_data.target_resolution.y
+            << ", format=" << target_desc.Format
+            << ", resolve=" << (game_device_data.resolve_texture ? "ok" : "FAILED")
+            << ", resolveUav=" << (game_device_data.resolve_texture_uav ? "ok" : "FAILED")
+            << ", merged=" << (game_device_data.merged_texture ? "ok" : "FAILED")
+            << ", mergedSrv=" << (game_device_data.merged_texture_srv ? "ok" : "FAILED")
+            << ", mergedRtv=" << (game_device_data.merged_texture_rtv ? "ok" : "FAILED")
+            << ", mergedUav=" << (game_device_data.merged_texture_uav ? "ok" : "FAILED")
+            << ", sdrColor=" << (g_sr_force_sdr_color ? "true" : "false");
+         reshade::log::message(reshade::log::level::info, setup_message.str().c_str());
       }
    }
 
@@ -1544,11 +1578,19 @@ public:
             (game_device_data.last_viewport_size.x > game_device_data.render_resolution.x ||
              game_device_data.last_viewport_size.y > game_device_data.render_resolution.y);
 
-      if (game_device_data.last_viewport_size.x != 0 &&
-          game_device_data.last_viewport_size.y != 0 &&
-          viewport_is_bigger)
+      if (!g_sr_target_swapchain_only)
       {
-         game_device_data.target_resolution = game_device_data.last_viewport_size;
+         if (game_device_data.last_viewport_size.x != 0 &&
+             game_device_data.last_viewport_size.y != 0 &&
+             viewport_is_bigger)
+         {
+            game_device_data.target_resolution = game_device_data.last_viewport_size;
+            game_device_data.last_viewport_size = uint2(0, 0);
+         }
+      }
+      else
+      {
+         game_device_data.target_resolution = game_device_data.swapchain_resolution;
          game_device_data.last_viewport_size = uint2(0, 0);
       }
 
@@ -1799,7 +1841,7 @@ public:
                settings_data.render_width = game_device_data.render_resolution.x;
                settings_data.render_height = game_device_data.render_resolution.y;
                settings_data.dynamic_resolution = false;
-               settings_data.hdr = true;
+               settings_data.hdr = !g_sr_force_sdr_color;
                settings_data.inverted_depth = false;
                settings_data.mvs_jittered = false;
                settings_data.render_preset = dlss_render_preset;
@@ -2120,9 +2162,18 @@ public:
       ComPtr<ID3D11DeviceContext> native_device_context;
       ID3D11DeviceChild* device_child = (ID3D11DeviceChild*)(cmd_list->get_native());
       device_child->QueryInterface(native_device_context.put());
-      if (native_device_context.get() == game_device_data.draw_device_context)
+      if (native_device_context.get() == game_device_data.draw_device_context && count > 0)
       {
          game_device_data.last_viewport_size = uint2((uint32_t)viewports->width, (uint32_t)viewports->height);
+         if (game_device_data.last_viewport_size != game_device_data.logged_viewport_size)
+         {
+            game_device_data.logged_viewport_size = game_device_data.last_viewport_size;
+            std::ostringstream viewport_message;
+            viewport_message << "[Luma] Draw-context viewport=" << game_device_data.last_viewport_size.x << 'x' << game_device_data.last_viewport_size.y
+               << ", render=" << game_device_data.render_resolution.x << 'x' << game_device_data.render_resolution.y
+               << ", target=" << game_device_data.target_resolution.x << 'x' << game_device_data.target_resolution.y;
+            reshade::log::message(reshade::log::level::info, viewport_message.str().c_str());
+         }
       }
    }
 
