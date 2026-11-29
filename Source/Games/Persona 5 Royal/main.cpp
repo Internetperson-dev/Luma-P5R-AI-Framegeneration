@@ -12,8 +12,10 @@
 #include "xxhash.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <cwctype>
 #include <iterator>
 #include <sstream>
@@ -623,6 +625,7 @@ struct GameDeviceDataPersona5Royal final : public GameDeviceData
    ComPtr<ID3D11Texture2D> resolve_texture;
    ComPtr<ID3D11UnorderedAccessView> resolve_texture_uav;
    ComPtr<ID3D11Texture2D> sr_output_probe_staging;
+   ComPtr<ID3D11Texture2D> sr_content_probe_staging;
    bool sr_output_probe_done = false;
    bool sr_output_probe_failed = false;
    uint32_t sr_output_probe_frame = 0;
@@ -859,6 +862,13 @@ public:
             device->CreateTexture2D(&staging_desc,
                nullptr,
                game_device_data.sr_output_probe_staging.put());
+
+            // Small readback target for a few samples spread over the texture. The old 2x2
+            // sentinel probe only proved that *something* changed; black output changed it too.
+            staging_desc.Width = staging_desc.Height = 4;
+            device->CreateTexture2D(&staging_desc,
+               nullptr,
+               game_device_data.sr_content_probe_staging.put());
          }
          {
             D3D11_TEXTURE2D_DESC desc;
@@ -1547,45 +1557,196 @@ public:
       context->ClearUnorderedAccessViewUint(game_device_data.resolve_texture_uav.get(), sentinel);
    }
 
-   static bool ProbeSrOutputWasWritten(ID3D11DeviceContext* context, GameDeviceDataPersona5Royal& game_device_data)
+   static constexpr UINT sr_content_probe_grid = 4;
+   static constexpr size_t sr_content_probe_regions = 3;
+   static constexpr size_t sr_content_probe_samples = sr_content_probe_grid * sr_content_probe_grid * sr_content_probe_regions;
+
+   struct SrContentProbe
    {
-      if (!game_device_data.resolve_texture || !game_device_data.sr_output_probe_staging)
-         return true; // No probe available, trust the backend's return value.
+      std::array<uint64_t, sr_content_probe_samples> raw = {};
+      float mean_luma = 0.0f;
+      uint32_t bright_samples = 0;
+      bool valid = false;
+   };
 
-      D3D11_TEXTURE2D_DESC staging_desc;
-      game_device_data.sr_output_probe_staging->GetDesc(&staging_desc);
-
-      D3D11_BOX source_box = {};
-      source_box.left = 0;
-      source_box.top = 0;
-      source_box.front = 0;
-      source_box.right = staging_desc.Width;
-      source_box.bottom = staging_desc.Height;
-      source_box.back = 1;
-
-      context->CopySubresourceRegion(game_device_data.sr_output_probe_staging.get(), 0, 0, 0, 0,
-         game_device_data.resolve_texture.get(), 0, &source_box);
-
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(context->Map(game_device_data.sr_output_probe_staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
-         return true; // Inconclusive, do not break a working backend.
-
-      bool written = false;
-      const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
-      for (UINT y = 0; y < staging_desc.Height && !written; ++y)
+   static uint32_t SrPixelBytes(DXGI_FORMAT format)
+   {
+      switch (format)
       {
-         const auto* row = reinterpret_cast<const uint32_t*>(pixels + y * mapped.RowPitch);
-         for (UINT x = 0; x < staging_desc.Width; ++x)
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+      case DXGI_FORMAT_R16G16B16A16_UNORM:
+      case DXGI_FORMAT_R16G16B16A16_UINT:
+         return 8;
+      default:
+         return 4;
+      }
+   }
+
+   static float SrHalfToFloat(uint16_t half)
+   {
+      const uint32_t sign = (half & 0x8000u) ? 0x80000000u : 0u;
+      uint32_t exponent = (half >> 10) & 0x1fu;
+      uint32_t mantissa = half & 0x3ffu;
+      uint32_t bits;
+
+      if (exponent == 0)
+      {
+         if (mantissa == 0)
          {
-            if (row[x] != sr_output_sentinel)
+            bits = sign;
+         }
+         else
+         {
+            exponent = 113;
+            while ((mantissa & 0x400u) == 0)
             {
-               written = true;
-               break;
+               mantissa <<= 1;
+               --exponent;
             }
+            mantissa &= 0x3ffu;
+            bits = sign | (exponent << 23) | (mantissa << 13);
          }
       }
-      context->Unmap(game_device_data.sr_output_probe_staging.get(), 0);
-      return written;
+      else if (exponent == 31)
+      {
+         bits = sign | 0x7f800000u | (mantissa << 13);
+      }
+      else
+      {
+         bits = sign | ((exponent + 112u) << 23) | (mantissa << 13);
+      }
+
+      float value;
+      memcpy(&value, &bits, sizeof(value));
+      return value;
+   }
+
+   static float SrPixelLuma(const uint8_t* pixel, DXGI_FORMAT format)
+   {
+      switch (format)
+      {
+      case DXGI_FORMAT_R8G8B8A8_UNORM:
+      case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+      case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+         return (float(pixel[0]) + float(pixel[1]) + float(pixel[2])) / (3.0f * 255.0f);
+      case DXGI_FORMAT_B8G8R8A8_UNORM:
+      case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+      case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+         return (float(pixel[2]) + float(pixel[1]) + float(pixel[0])) / (3.0f * 255.0f);
+      case DXGI_FORMAT_R10G10B10A2_UNORM:
+      case DXGI_FORMAT_R10G10B10A2_UINT:
+      {
+         uint32_t value;
+         memcpy(&value, pixel, sizeof(value));
+         const float r = float(value & 0x3ffu);
+         const float g = float((value >> 10) & 0x3ffu);
+         const float b = float((value >> 20) & 0x3ffu);
+         return (r + g + b) / (3.0f * 1023.0f);
+      }
+      case DXGI_FORMAT_R16G16B16A16_FLOAT:
+      {
+         uint16_t channels[4];
+         memcpy(channels, pixel, sizeof(channels));
+         return (SrHalfToFloat(channels[0]) + SrHalfToFloat(channels[1]) + SrHalfToFloat(channels[2])) / 3.0f;
+      }
+      default:
+         // Unknown formats still get the raw handoff check, but cannot be brightness-checked.
+         return 0.0f;
+      }
+   }
+
+   static void ClearSrComputeBindings(ID3D11DeviceContext* context)
+   {
+      ID3D11ShaderResourceView* const null_srvs[2] = {nullptr, nullptr};
+      ID3D11UnorderedAccessView* const null_uav = nullptr;
+      context->CSSetShaderResources(0, 2, null_srvs);
+      context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
+   }
+
+   static bool ReadSrContentProbe(ID3D11DeviceContext* context, ID3D11Texture2D* texture,
+      ID3D11Texture2D* staging, SrContentProbe& probe)
+   {
+      probe = {};
+      if (!context || !texture || !staging)
+         return false;
+
+      D3D11_TEXTURE2D_DESC texture_desc;
+      D3D11_TEXTURE2D_DESC staging_desc;
+      texture->GetDesc(&texture_desc);
+      staging->GetDesc(&staging_desc);
+
+      if (texture_desc.Format != staging_desc.Format ||
+          texture_desc.Width < sr_content_probe_grid ||
+          texture_desc.Height < sr_content_probe_grid ||
+          staging_desc.Width < sr_content_probe_grid ||
+          staging_desc.Height < sr_content_probe_grid)
+      {
+         return false;
+      }
+
+      const uint32_t pixel_bytes = SrPixelBytes(texture_desc.Format);
+      static const float region_centers[sr_content_probe_regions][2] = {
+         {0.25f, 0.25f}, {0.5f, 0.5f}, {0.75f, 0.75f}
+      };
+
+      size_t raw_index = 0;
+      for (size_t region = 0; region < sr_content_probe_regions; ++region)
+      {
+         const uint32_t center_x = uint32_t(region_centers[region][0] * float(texture_desc.Width));
+         const uint32_t center_y = uint32_t(region_centers[region][1] * float(texture_desc.Height));
+         const uint32_t left = std::min<uint32_t>(center_x > sr_content_probe_grid / 2 ? center_x - sr_content_probe_grid / 2 : 0,
+            texture_desc.Width - sr_content_probe_grid);
+         const uint32_t top = std::min<uint32_t>(center_y > sr_content_probe_grid / 2 ? center_y - sr_content_probe_grid / 2 : 0,
+            texture_desc.Height - sr_content_probe_grid);
+
+         D3D11_BOX box = {};
+         box.left = left;
+         box.top = top;
+         box.front = 0;
+         box.right = left + sr_content_probe_grid;
+         box.bottom = top + sr_content_probe_grid;
+         box.back = 1;
+         context->CopySubresourceRegion(staging, 0, 0, 0, 0, texture, 0, &box);
+
+         D3D11_MAPPED_SUBRESOURCE mapped = {};
+         if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
+            return false;
+
+         const auto* pixels = static_cast<const uint8_t*>(mapped.pData);
+         for (UINT y = 0; y < sr_content_probe_grid; ++y)
+         {
+            const auto* row = pixels + y * mapped.RowPitch;
+            for (UINT x = 0; x < sr_content_probe_grid; ++x)
+            {
+               const auto* pixel = row + x * pixel_bytes;
+               uint64_t raw = 0;
+               memcpy(&raw, pixel, pixel_bytes);
+               probe.raw[raw_index++] = raw;
+
+               const float luma = SrPixelLuma(pixel, texture_desc.Format);
+               probe.mean_luma += luma;
+               if (luma > 0.02f)
+                  ++probe.bright_samples;
+            }
+         }
+         context->Unmap(staging, 0);
+      }
+
+      probe.mean_luma /= float(sr_content_probe_samples);
+      probe.valid = true;
+      return true;
+   }
+
+   static bool SrRawChanged(const SrContentProbe& before, const SrContentProbe& after)
+   {
+      if (!before.valid || !after.valid)
+         return false;
+      for (size_t i = 0; i < sr_content_probe_samples; ++i)
+      {
+         if (before.raw[i] != after.raw[i])
+            return true;
+      }
+      return false;
    }
 #endif
 
@@ -1688,24 +1849,49 @@ public:
                game_device_data.sr_output_probe_width = game_device_data.upscale_resolution.x;
                game_device_data.sr_output_probe_height = game_device_data.upscale_resolution.y;
 
+               SrContentProbe sr_before;
+               SrContentProbe sr_source;
+               SrContentProbe sr_after;
+               bool sr_probe_read = false;
+
                if (probe_sr_output)
+               {
                   ClearSrOutputForProbe(native_device_context.get(), game_device_data);
+                  ClearSrComputeBindings(native_device_context.get());
+                  sr_probe_read = ReadSrContentProbe(native_device_context.get(), game_device_data.resolve_texture.get(),
+                     game_device_data.sr_content_probe_staging.get(), sr_before) &&
+                     ReadSrContentProbe(native_device_context.get(), game_device_data.source_color.get(),
+                        game_device_data.sr_content_probe_staging.get(), sr_source);
+               }
 
                upscale_succeeded = sr_implementations[device_data.sr_type]->Draw(sr_instance_data, native_device_context.get(), draw_data);
 
                if (probe_sr_output)
                {
                   const bool backend_succeeded = upscale_succeeded;
-                  const bool output_written = backend_succeeded && ProbeSrOutputWasWritten(native_device_context.get(), game_device_data);
+                  ClearSrComputeBindings(native_device_context.get());
+                  const bool after_read = ReadSrContentProbe(native_device_context.get(), game_device_data.resolve_texture.get(),
+                     game_device_data.sr_content_probe_staging.get(), sr_after);
+                  const bool raw_changed = sr_probe_read && after_read && SrRawChanged(sr_before, sr_after);
+
+                  // A backend can return success after writing only black pixels. If the source had
+                  // visible content, require the SR output to have visible content too.
+                  const bool source_has_content = sr_source.valid && sr_source.mean_luma > 0.001f;
+                  const bool output_has_content = sr_after.valid &&
+                     (sr_after.mean_luma > 0.001f || sr_after.bright_samples > 0);
+                  const bool content_valid = !source_has_content || output_has_content;
+                  const bool output_written = backend_succeeded && raw_changed && content_valid;
 
                   game_device_data.sr_output_probe_done = true;
                   game_device_data.sr_output_probe_failed = !output_written;
                   upscale_succeeded = output_written;
 
                   static bool probe_logged = false;
-                  if (!probe_logged)
+                  static bool last_output_written = true;
+                  if (!probe_logged || last_output_written != output_written)
                   {
                      probe_logged = true;
+                     last_output_written = output_written;
                      const std::wstring backend_wide = OptiScalerBridge::ReadIni(L"Upscalers", L"Dx11Upscaler");
                      std::string backend;
                      backend.reserve(backend_wide.size());
@@ -1714,13 +1900,27 @@ public:
                         backend.push_back(character < 128 ? static_cast<char>(character) : '?');
                      }
 
+                     unsigned int texture_format = 0;
+                     if (game_device_data.sr_content_probe_staging)
+                     {
+                        D3D11_TEXTURE2D_DESC staging_desc;
+                        game_device_data.sr_content_probe_staging->GetDesc(&staging_desc);
+                        texture_format = staging_desc.Format;
+                     }
+
                      std::ostringstream probe_message;
                      probe_message << "[Luma] SR output probe: backend=" << backend
                         << ", backendResult=" << (backend_succeeded ? "success" : "failure")
                         << ", outputWritten=" << (output_written ? "true" : "false")
                         << ", render=" << game_device_data.render_resolution.x << 'x' << game_device_data.render_resolution.y
                         << ", output=" << game_device_data.upscale_resolution.x << 'x' << game_device_data.upscale_resolution.y
-                        << ", srType=" << static_cast<int>(device_data.sr_type);
+                        << ", srType=" << static_cast<int>(device_data.sr_type)
+                        << ", format=" << texture_format
+                        << ", rawChanged=" << (raw_changed ? "true" : "false")
+                        << ", sourceMean=" << sr_source.mean_luma
+                        << ", outputMean=" << sr_after.mean_luma
+                        << ", sourceBright=" << sr_source.bright_samples
+                        << ", outputBright=" << sr_after.bright_samples;
                      if (!output_written)
                      {
                         probe_message << "; showing the unscaled scene instead";
@@ -1791,6 +1991,11 @@ public:
                   native_device_context->CSSetSamplers(0, 1, samplers);
                   native_device_context->Dispatch((game_device_data.upscale_resolution.x + 7) / 8, (game_device_data.upscale_resolution.y + 7) / 8, 1);
                }
+
+               // The merge dispatched above leaves both its input SRVs and its output UAV bound.
+               // Copying from a bound UAV to a bound SRV is a D3D11 hazard and can drop the final
+               // scene copy (3D turns black while the later UI passes remain visible).
+               ClearSrComputeBindings(native_device_context.get());
 
                if (game_device_data.render_resolution == game_device_data.upscale_resolution)
                {
