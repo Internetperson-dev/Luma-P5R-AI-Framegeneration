@@ -2498,7 +2498,12 @@ namespace
 #endif
 
 #if ENABLE_NVAPI
-      Display::NVAPI::Init();
+      // Luma only uses NVAPI for HDR display control. Leave it untouched when the
+      // HDR toggle is off so Proton's NVAPI/DLSS path stays as standard as possible.
+      if (Globals::hdr_enabled)
+      {
+         Display::NVAPI::Init();
+      }
 #endif
 
       com_ptr<IDXGIDevice1> native_dxgi_device;
@@ -3002,7 +3007,7 @@ namespace
          Display::GetHDRMaxLuminance(native_swapchain3, device_data.default_user_peak_white, srgb_white_level); // TODO: detect when the display changes and update peak brightness calibration, and set HDR10+ on the new display too etc
          Display::IsHDRSupportedAndEnabled(swapchain_desc.OutputWindow, hdr_supported_display, hdr_enabled_display, native_swapchain3);
 #if ENABLE_NVAPI
-         if (hdr_enabled_display)
+         if (Globals::hdr_enabled && hdr_enabled_display)
          {
             // Enable HDR10+ GAMING if supported, it generally makes Samsung displays more accurate, so there's no reason to not enable it really.
             Display::NVAPI::SetDisplayOutputMode(game_window, NV_DISPLAY_OUTPUT_MODE_HDR10PLUS_GAMING, false, false);
@@ -10690,8 +10695,12 @@ namespace
 
 #if ENABLE_NVAPI
                         // Enable HDR10+ GAMING if supported, it generally makes Samsung displays more accurate, so there's no reason to not enable it really.
-                        // For now we only do this if we are also enforcing HDR enabled on the display.
-                        Display::NVAPI::SetDisplayOutputMode(game_window, NV_DISPLAY_OUTPUT_MODE_HDR10PLUS_GAMING, false, false);
+                        // For now we only do this if we are also enforcing HDR enabled on the display, and HDR integration is enabled by the user.
+                        if (Globals::hdr_enabled)
+                        {
+                           Display::NVAPI::Init();
+                           Display::NVAPI::SetDisplayOutputMode(game_window, NV_DISPLAY_OUTPUT_MODE_HDR10PLUS_GAMING, false, false);
+                        }
 #endif
                      }
                      if (!reshade::get_config_value(runtime, NAME, "ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite) || cb_luma_global_settings.ScenePeakWhite <= 0.f)
@@ -10833,6 +10842,28 @@ namespace
 
             if (!force_disable_display_composition)
             {
+               if (ImGui::Checkbox("Enable HDR display integration", &Globals::hdr_enabled))
+               {
+                  reshade::set_config_value(runtime, NAME, "HDREnabled", Globals::hdr_enabled);
+                  if (!Globals::hdr_enabled)
+                  {
+                     // Match the game back to SDR when the user disables HDR integration.
+                     use_os_reference_white_level = false;
+                     reshade::set_config_value(runtime, NAME, "UseOSReferenceWhiteLevel", false);
+                     ChangeDisplayMode(DisplayModeType::SDR, false, device_data.GetMainNativeSwapchain().get());
+                  }
+#if ENABLE_NVAPI
+                  else
+                  {
+                     Display::NVAPI::Init();
+                  }
+#endif
+               }
+               if (ImGui::IsItemHovered())
+               {
+                  ImGui::SetTooltip("Off by default. Enables Luma's OS HDR / HDR10+ display queries and display-mode control.\nUnder Wine/Proton, Luma HDR10+ NVAPI display queries and advanced-color display queries remain skipped; SDR upscaling is unaffected.");
+               }
+
                DisplayModeType display_mode = cb_luma_global_settings.DisplayMode;
                int display_mode_max = 1;
                if (hdr_supported_display)
@@ -12199,6 +12230,20 @@ void Init(bool async)
       }
 #endif
 
+      // HDR integration is opt-in. Old configs have no key and therefore stay in SDR.
+      reshade::get_config_value(runtime, NAME, "HDREnabled", Globals::hdr_enabled);
+      if (!Globals::hdr_enabled && cb_luma_global_settings.DisplayMode >= DisplayModeType::HDR)
+      {
+         cb_luma_global_settings.DisplayMode = DisplayModeType::SDR;
+         reshade::set_config_value(runtime, NAME, "DisplayMode", int(DisplayModeType::SDR));
+      }
+#if ENABLE_NVAPI
+      if (Globals::hdr_enabled)
+      {
+         Display::NVAPI::Init();
+      }
+#endif
+
       // If we read an invalid value from the config, reset it
       if (reshade::get_config_value(runtime, NAME, "ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite) && cb_luma_global_settings.ScenePeakWhite <= 0.f)
       {
@@ -12209,7 +12254,13 @@ void Init(bool async)
          if (async)
             s_mutex_device.unlock_shared();
       }
-      if (reshade::get_config_value(runtime, NAME, "UseOSReferenceWhiteLevel", use_os_reference_white_level) && use_os_reference_white_level)
+      bool use_os_reference_white_level_configured = use_os_reference_white_level;
+      reshade::get_config_value(runtime, NAME, "UseOSReferenceWhiteLevel", use_os_reference_white_level_configured);
+      // SDR white-level queries are part of Luma's HDR integration, so they stay
+      // disabled until the user opts in. Persist the disabled state so re-enabling
+      // HDR later doesn't silently restore a stale OS-link setting.
+      use_os_reference_white_level = use_os_reference_white_level_configured && Globals::hdr_enabled;
+      if (use_os_reference_white_level)
       {
          float hdr_paper_white = 80.f;
          if (Display::GetSDRWhiteLevel(game_window, hdr_paper_white))
@@ -12221,6 +12272,10 @@ void Init(bool async)
          {
             use_os_reference_white_level = false;
          }
+      }
+      if (!Globals::hdr_enabled && use_os_reference_white_level_configured)
+      {
+         reshade::set_config_value(runtime, NAME, "UseOSReferenceWhiteLevel", false);
       }
       if (!use_os_reference_white_level)
       {

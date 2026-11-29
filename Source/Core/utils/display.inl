@@ -61,6 +61,17 @@ namespace Display
 			(void)warned;
 			return true;
 		}
+
+		// HDR is opt-in. When the toggle is off, skip every Luma-owned HDR display
+		// query/control path, including the Wine-specific ones above.
+		static bool ShouldSkipHDRQueries()
+		{
+			if (!Globals::hdr_enabled)
+			{
+				return true;
+			}
+			return ShouldSkipBrokenWineHDRQueries();
+		}
 	}
 
 	ScopedRealDisplayQuery::ScopedRealDisplayQuery()
@@ -297,7 +308,7 @@ namespace Display
 		// Returns <= 0 if HDR10+ is not supported by the display.
 		float GetHDR10PlusDisplayPeakBrightness(HWND hWnd, HMONITOR hMonitor = 0)
 		{
-			if (ShouldSkipBrokenWineHDRQueries())
+			if (ShouldSkipHDRQueries())
 			{
 				return 0.f;
 			}
@@ -339,7 +350,7 @@ namespace Display
 			if (!hasInit)
 				return false;
 
-			if (ShouldSkipBrokenWineHDRQueries())
+			if (ShouldSkipHDRQueries())
 			{
 				return false;
 			}
@@ -524,7 +535,7 @@ namespace Display
 	{
 		// Wine's semi-stub for DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO can
 		// recurse into CreateDXGIFactory and overflow the stack during swapchain init.
-		if (ShouldSkipBrokenWineHDRQueries())
+		if (ShouldSkipHDRQueries())
 		{
 			return false;
 		}
@@ -550,7 +561,7 @@ namespace Display
 	#if defined(NTDDI_WIN11_GE) && NTDDI_VERSION >= NTDDI_WIN11_GA
 	bool GetColorInfo2(HWND hwnd, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2& outColorInfo2, HMONITOR fallbackMonitor = 0)
 	{
-		if (ShouldSkipBrokenWineHDRQueries())
+		if (ShouldSkipHDRQueries())
 		{
 			return false;
 		}
@@ -583,6 +594,13 @@ namespace Display
 		supported = false;
 		enabled = false;
 
+		// HDR is opt-in. With the toggle off, report an SDR display without touching
+		// advanced-color, DXGI color-space or NVAPI HDR10+ display queries.
+		if (!Globals::hdr_enabled)
+		{
+			return true;
+		}
+
 		// We want the real display state, not the one the game sees
 		ScopedRealDisplayQuery real_display_query;
 
@@ -613,6 +631,7 @@ namespace Display
 		// Note: from Windows 11 22H2 (build 22621), "Advanced Color" can also be enabled in SDR, so this returns false positives there (until 24H2, where the check above succeeds).
 		// Wine/Proton only implement this legacy query, but it is semi-stubbed and can crash
 		// during swapchain init, so it is skipped above and the swapchain fallback is used.
+		// GetColorInfo() applies both the HDR toggle and the Wine gate internally.
 		DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO colorInfo{};
 		if ((ENABLE_LEGACY_ADVANCED_COLOR || ShouldSkipBrokenWineHDRQueries()) && GetColorInfo(hwnd, colorInfo, fallbackMonitor))
 		{
@@ -664,6 +683,12 @@ namespace Display
 	// Returns false in case of an unknown error.
 	bool SetHDREnabled(HWND hwnd, bool enabled, HMONITOR fallbackMonitor)
 	{
+		// Never change the OS display mode while HDR integration is disabled.
+		if (!Globals::hdr_enabled)
+		{
+			return false;
+		}
+
 	#if defined(NTDDI_WIN11_GE) && NTDDI_VERSION >= NTDDI_WIN11_GA
 		// This will only succeed from Windows 11 24H2
 		DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 colorInfo2{};
@@ -717,6 +742,11 @@ namespace Display
 	// TODO: update every frame
 	bool GetSDRWhiteLevel(HWND hwnd, float& nits, HMONITOR fallbackMonitor)
 	{
+		if (!Globals::hdr_enabled)
+		{
+			return false;
+		}
+
 		DISPLAYCONFIG_PATH_INFO pathInfo{};
 		if (GetDisplayConfigPathInfo(hwnd, fallbackMonitor, pathInfo))
 		{
@@ -746,6 +776,11 @@ namespace Display
 	// NOTE: Undocumented Windows feature. USE AT YOUR OWN RISK.
 	bool SetSDRWhiteLevel(HWND hwnd, float nits, HMONITOR fallbackMonitor)
 	{
+		if (!Globals::hdr_enabled)
+		{
+			return false;
+		}
+
 		DISPLAYCONFIG_PATH_INFO pathInfo{};
       if (GetDisplayConfigPathInfo(hwnd, fallbackMonitor, pathInfo))
       {
@@ -815,6 +850,13 @@ namespace Display
 	{
 		maxLuminance = defaultMaxLuminance;
 
+		// HDR integration is opt-in. Stay on the configured SDR white/peak values and
+		// avoid display queries entirely while the toggle is off.
+		if (!Globals::hdr_enabled)
+		{
+			return false;
+		}
+
 		// We want the real display state, not the one the game sees
 		ScopedRealDisplayQuery real_display_query;
 
@@ -846,7 +888,7 @@ namespace Display
 		// The HDR10+ peak brightness is limited to one of 16 values, however the HDR10+ GAMING mode might assume a signal with a peak matching it, so using it might be safer.
 		// If the user has an HDR color profile (e.g. from the Windows HDR Calibration app), we follow that instead, as they might prefer a dimmer presentation.
 		// Note: we check "NVAPI::hasInit" instead of calling "NVAPI::Init()" again, to avoid spamming init failures on non Nvidia GPUs.
-		if (!ShouldSkipBrokenWineHDRQueries() && NVAPI::hasInit && !HasUserHDRColorProfile(0, outputDesc1.Monitor))
+		if (!ShouldSkipHDRQueries() && NVAPI::hasInit && !HasUserHDRColorProfile(0, outputDesc1.Monitor))
 		{
 			const float hdr10PlusPeakBrightness = NVAPI::GetHDR10PlusDisplayPeakBrightness(0, outputDesc1.Monitor);
 			if (hdr10PlusPeakBrightness > 0.f)

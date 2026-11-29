@@ -111,20 +111,29 @@ LowLatencyOutput=1
 ForceReflex=0
 ```
 
+## HDR is opt-in
+
+Luma's HDR integration is now a user toggle in the Display settings and is **off by default**.
+With it off (including at startup), Luma does not initialize its own NVAPI display helpers, does
+not query Windows advanced-color display state, does not engage HDR10+ GAMING, and reports an SDR
+display to the rest of the mod. Upscaling, frame generation and SDR gameplay are unchanged.
+
+This toggle only controls Luma's HDR integration. It does not disable Proton's NVAPI or DLSS.
+
 ## Known Linux/Proton limitation: Luma HDR10+ queries
 
-Luma's HDR10+ display queries are currently skipped under Wine/Proton. Wine does not implement
-`DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` (packet type 15), and Luma's HDR10+
-peak-brightness / output-mode calls through NVAPI can crash with dxvk-nvapi.
+Luma's HDR10+ display queries are skipped under Wine/Proton even when the HDR toggle is enabled.
+Wine does not implement `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` (packet type 15), and
+Luma's HDR10+ peak-brightness / output-mode calls through NVAPI can crash with dxvk-nvapi.
 
 This does **not** mean all HDR on Linux is broken. Proton/DXVK can still present HDR through DXGI,
-and games that only use swapchain HDR color spaces or the legacy display query may work. The problem
-is specific to Luma's Windows advanced-color and NVAPI HDR10+ display-control path, especially with
-P5R's swapchain behavior.
+and games that only use swapchain HDR color spaces may work. The problem is specific to Luma's
+Windows advanced-color and NVAPI HDR10+ display-control path, especially with P5R's swapchain
+behavior.
 
-Luma now detects Wine/Proton at runtime, logs a one-time warning, and skips those HDR/NVAPI display
-queries. It falls back to the legacy display-state query where available. This does **not** disable
-NVAPI globally, so DLSS remains available; `PROTON_DISABLE_NVAPI=1` is no longer required for this
-specific crash. SDR gameplay, upscaling and frame generation are unaffected. Luma's native HDR10+
-toggling and peak-brightness detection remain unsupported on Linux until Wine/Proton implement the
-required display APIs.
+When HDR integration is enabled, Luma detects Wine/Proton at runtime, logs a one-time warning, and
+skips those Luma HDR10+/advanced-color display queries. It falls back to swapchain display-state
+detection where available. This does **not** disable NVAPI globally, so DLSS remains available;
+`PROTON_DISABLE_NVAPI=1` is not the fix for this crash. Luma's native HDR10+ toggling and peak-
+brightness detection remain unsupported on Linux until Wine/Proton implement the required display
+APIs.

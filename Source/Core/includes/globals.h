@@ -9,6 +9,10 @@ constexpr float default_peak_white = 1000;
 
 namespace Globals
 {
+	// Master user toggle for Luma's HDR integration. Off by default: HDR display
+	// queries, OS HDR control and HDR10+ GAMING are only used when explicitly enabled.
+	inline bool hdr_enabled = false;
+
 	enum class ModDevelopmentState : uint8_t
 	{
 		// Might be broken or simply an empty mod that might not do anything
