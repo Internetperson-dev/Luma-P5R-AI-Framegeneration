@@ -1534,8 +1534,19 @@ public:
       game_device_data.local_to_view_lookup.clear();
       game_device_data.cbuffer_cache.clear();
 
+      // The game reports both its 1920x1080 scene viewport and the 3840x2160 swapchain
+      // viewport. Letting the smaller one win collapses SR to a 1x no-op (OptiScaler returns
+      // success without writing the output), which shows up as a frozen or black 3D scene.
+      const bool viewport_is_bigger = game_device_data.render_resolution.x == 0 ||
+         game_device_data.render_resolution.y == 0 ?
+            (game_device_data.last_viewport_size.x > game_device_data.target_resolution.x ||
+             game_device_data.last_viewport_size.y > game_device_data.target_resolution.y) :
+            (game_device_data.last_viewport_size.x > game_device_data.render_resolution.x ||
+             game_device_data.last_viewport_size.y > game_device_data.render_resolution.y);
+
       if (game_device_data.last_viewport_size.x != 0 &&
-          game_device_data.last_viewport_size.y != 0)
+          game_device_data.last_viewport_size.y != 0 &&
+          viewport_is_bigger)
       {
          game_device_data.target_resolution = game_device_data.last_viewport_size;
          game_device_data.last_viewport_size = uint2(0, 0);

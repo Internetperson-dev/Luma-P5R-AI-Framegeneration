@@ -184,6 +184,16 @@ std::vector<GpuInformation> IdentifyGpu::checkGpuInfo()
         {
             queryNvapi(gpuInfo);
 
+            // Wine's NVAPI bridge can identify an NVIDIA adapter without exposing logical GPU
+            // handles, so queryNvapi() never fills in the architecture. Keep DLSS available when
+            // the Wine registry hint already proved this is an NVIDIA GPU.
+            if (nvidiaHint && State::Instance().isRunningOnLinux &&
+                gpuInfo.nvidiaArchInfo.architecture_id == 0 &&
+                Config::Instance()->DLSSEnabled.value_or_default())
+            {
+                gpuInfo.dlssCapable = true;
+            }
+
             // Attempt to use real DLSSG by default on Ada+
             if (gpuInfo.nvidiaArchInfo.architecture_id >= NV_GPU_ARCHITECTURE_AD100 &&
                 !Config::Instance()->FGNvngxReplacement.has_value())
