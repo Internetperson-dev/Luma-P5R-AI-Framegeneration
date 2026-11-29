@@ -33,5 +33,9 @@ void main(uint2 tid : SV_DispatchThreadID, uint3 gid : SV_GroupId, uint gix : SV
 		alpha = g_origColor.SampleLevel(g_linearSampler, uv, 0).a;
 	}
 
-	g_outputTex[tid] = float4(g_dsrResult[tid].rgb, alpha);
+	// Sample by UV instead of indexing with the output thread ID: on a failed/temporarily
+	// rejected SR output the fallback binds the render-resolution source here, while this
+	// dispatch still covers the output resolution. Direct indexing then reads out of bounds
+	// (D3D11 returns zero) and the 3D scene turns black while the UI keeps drawing.
+	g_outputTex[tid] = float4(g_dsrResult.SampleLevel(g_linearSampler, uv, 0).rgb, alpha);
 }
