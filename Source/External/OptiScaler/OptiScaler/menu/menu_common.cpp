@@ -3758,8 +3758,9 @@ void MenuCommon::RenderUpscalerStateMessage(RenderMenuContext& ctx)
             std::string joinedUpscalers(joined.begin(), joined.end());
 
             ImGui::PushTextWrapPos(0.0f);
-            ImGui::Text("Please select %s as upscaler from game options and load a save game to enable Opti settings.\n"
-                        "Upscalers don't always work in menus.",
+            ImGui::Text("This build is controlled by Luma. Open Luma Settings > OptiScaler integration and choose "
+                        "the upscaler there (%s), then restart the game.\n"
+                        "Do not choose an upscaler in the game's graphics settings.",
                         joinedUpscalers.c_str());
             ImGui::PopTextWrapPos();
 

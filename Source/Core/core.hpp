@@ -10485,7 +10485,11 @@ namespace
             ImGui::BeginDisabled();
 #endif
             // Note: if we reached here, it's guaranteed that the selected SR type is supported
+#if GAME_PERSONA_5_ROYAL
+            if (ImGui::BeginCombo("Upscaler status (managed by Luma)", selected_sr_user_type))
+#else
             if (ImGui::BeginCombo("Super Resolution", selected_sr_user_type))
+#endif
             {
                auto AddComboItem = [&](const char* name, SR::UserType local_sr_user_type, SR::Type local_sr_type, bool enabled)
                   {
@@ -10532,7 +10536,7 @@ namespace
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             {
 #if GAME_PERSONA_5_ROYAL
-               ImGui::SetTooltip("Managed by the OptiScaler integration panel.\nLuma always performs the DLSS NGX dispatch that OptiScaler intercepts; change the visual upscaler in the 'OptiScaler upscaler' combo below.");
+               ImGui::SetTooltip("Read-only status, not a selector. Change the upscaler in Luma Settings > OptiScaler integration > 'Upscaler model (Luma -> OptiScaler)'.\nDo not use the game's graphics settings or OptiScaler's own menu to select the upscaler.");
 #else
                ImGui::SetTooltip("This replaces the game's native AA and dynamic resolution scaling implementations.\n%sA tick will appear here when it's engaged and a warning will appear if it failed.\n\nSome Super Resolution techniques might only be supported on specific hardware.", sr_game_tooltip);
 #endif

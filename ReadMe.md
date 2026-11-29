@@ -69,15 +69,17 @@ exposes:
 
 - Mode: Off / Upscaling only / Frame generation only / Upscaling + frame generation
 - FG backend: FSR FG / DLSS FG (XeSS is upscaling only)
-- OptiScaler upscaler: DLSS / FSR / XeSS
+- Upscaler model (Luma -> OptiScaler): DLSS / FSR / XeSS
 - Low latency: Off / Auto / Reflex / Anti-Lag 2 / XeLL
 
-Luma automatically selects the DLSS SR dispatch that OptiScaler intercepts, so the separate Luma
-Super Resolution menu does not need to be touched. Choices are saved in `ReShade.ini` and written
-to `OptiScaler.ini` automatically. Luma prompts to restart the game when any of these options
-change; choosing **Yes** closes the game immediately, while **No** keeps the saved settings for the
-next launch. The DX11/DX12 compatibility flags below are shipped defaults; Luma no longer rewrites
-them on every launch, so changes made in OptiScaler's own menu are preserved. The equivalent manual
+Choose the upscaler in Luma. Do not select one in the game's graphics settings or in OptiScaler's
+menu; OptiScaler only reports what Luma selected. Luma automatically selects the DLSS SR dispatch
+that OptiScaler intercepts, so the separate Luma **Upscaler status (managed by Luma)** menu is
+read-only and does not need to be touched. Choices are saved in `ReShade.ini` and written to
+`OptiScaler.ini` automatically. Luma prompts to restart the game when any of these options change;
+choosing **Yes** closes the game immediately, while **No** keeps the saved settings for the next
+launch. The DX11/DX12 compatibility flags below are shipped defaults; Luma no longer rewrites them
+on every launch, so changes made in OptiScaler's own menu are preserved. The equivalent manual
 `OptiScaler.ini` settings are:
 
 ```ini

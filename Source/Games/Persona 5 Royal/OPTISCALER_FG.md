@@ -22,14 +22,16 @@ Extract a release ZIP into the P5R folder. The package already contains Luma, Op
 |---|---|
 | Mode | `Off`, `Upscaling only`, `Frame generation only`, `Upscaling + frame generation` |
 | FG backend | FSR FG or DLSS FG (`[FrameGen] FGOutput`); XeSS is upscaling-only |
-| OptiScaler upscaler | The SR model OptiScaler substitutes for Luma's NGX call (`[Upscalers] Dx11Upscaler`) |
+| Upscaler model (Luma -> OptiScaler) | The only upscaler selector: the SR model OptiScaler substitutes for Luma's NGX call (`[Upscalers] Dx11Upscaler`) |
 | Low latency | `Off`, `Auto`, NVIDIA Reflex, AMD Anti-Lag 2 or Intel XeLL (`[fakenvapi]`) |
 
-Luma writes these choices to `OptiScaler.ini` automatically and stores them in `ReShade.ini`.
-Changing any of them prompts you to restart: **Yes** closes the game immediately, while **No**
-keeps the saved settings for the next launch. They are applied on the next game launch. Luma
-always uses `FGInput=Upscaler`, so the HUDless scene colour supplied through `Opti.Hudless` is used
-instead of OptiScaler's automatic HUDFix.
+Choose the upscaler in Luma's **Upscaler model (Luma -> OptiScaler)** combo. Do not select an
+upscaler in the game's graphics settings, and do not change it in OptiScaler's own menu; that menu
+only reports the backend Luma selected. Luma writes these choices to `OptiScaler.ini` automatically
+and stores them in `ReShade.ini`. Changing any of them prompts you to restart: **Yes** closes the
+game immediately, while **No** keeps the saved settings for the next launch. They are applied on
+the next game launch. Luma always uses `FGInput=Upscaler`, so the HUDless scene colour supplied
+through `Opti.Hudless` is used instead of OptiScaler's automatic HUDFix.
 
 The **Mode** control is the only place you need to change behaviour. Luma automatically selects
 the DLSS SR dispatch that OptiScaler intercepts:
@@ -40,13 +42,13 @@ the DLSS SR dispatch that OptiScaler intercepts:
   resolution this becomes DLAA + FG.
 - `Upscaling + frame generation` enables both with normal P5R render scaling.
 
-The **OptiScaler upscaler** option still replaces the visual SR model with FSR or XeSS while Luma
-performs the NGX dispatch. The FSR choice writes `Dx11Upscaler=fsr22`, which uses OptiScaler's
-native DX11 FSR 2.2 backend instead of the DX11-on-DX12 FFX path that is fragile under Wine/Proton.
-XeSS is only an upscaler here: the old **XeSS Frame Generation** option
-was removed because that output mode is not reliable in this package. Saved `XeFG` settings are
-migrated to FSR FG on load. Luma's separate **Super Resolution** combo is read-only in this build so
-it cannot disagree with the upscaler shown in OptiScaler's own menu.
+The **Upscaler model (Luma -> OptiScaler)** option still replaces the visual SR model with FSR or
+XeSS while Luma performs the NGX dispatch. The FSR choice writes `Dx11Upscaler=fsr22`, which uses
+OptiScaler's native DX11 FSR 2.2 backend instead of the DX11-on-DX12 FFX path that is fragile under
+Wine/Proton. XeSS is only an upscaler here: the old **XeSS Frame Generation** option was removed
+because that output mode is not reliable in this package. Saved `XeFG` settings are migrated to FSR
+FG on load. Luma's separate **Upscaler status (managed by Luma)** combo is read-only in this build;
+it mirrors the Luma selection so it cannot disagree with OptiScaler's own menu.
 
 The equivalent manual configuration is:
 
@@ -83,10 +85,15 @@ Notes:
 
 - `CreateD3D12DeviceForLuma` and `DontUseNTShared` are shipped as defaults in `OptiScaler.ini`.
   Luma no longer rewrites them on every launch, so changes made in OptiScaler's own menu survive.
+- On Wine/Proton, `nvapi64.dll` can fail to load while OptiScaler is still in `DllMain`. OptiScaler
+  now checks Wine's PCI registry first so an NVIDIA GPU is not mistaken for a non-NVIDIA GPU and
+  used to force DLSS off / substitute FSR.
 - If OptiScaler reports an upscaler failure, Luma shows the original unscaled scene instead of
   sampling an unwritten texture; this avoids the frozen/black 3D frame seen on some Wine/Proton
-  setups. To capture the backend-specific error, add `LogToFile=true` and `LogLevel=1` under
-  `[Log]` in `OptiScaler.ini` before launching.
+  setups. Luma logs a one-time `SR output probe` line in `ReShade.log` with the backend, backend
+  result, render/output sizes and whether the backend actually wrote its texture. To capture the
+  backend-specific error, add `LogToFile=true` and `LogLevel=1` under `[Log]` in `OptiScaler.ini`
+  before launching.
 - `Auto` latency selects Reflex on NVIDIA, Anti-Lag 2 on AMD RDNA and XeLL on Intel. Anti-Lag 2
   requires an RDNA GPU; XeLL needs Intel's low-latency runtime. NVIDIA "Boost" behaviour is
   driver-side and follows an enabled Reflex mode.

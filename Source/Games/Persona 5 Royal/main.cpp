@@ -413,6 +413,7 @@ namespace OptiScalerBridge
    {
       ImGui::Separator();
       ImGui::Text("OptiScaler integration");
+      ImGui::TextDisabled("Choose the upscaler here. Do not use the game's graphics settings or OptiScaler's menu to change it.");
       ImGui::TextDisabled("Changes are saved to OptiScaler.ini and require a game restart. Luma will prompt you to restart.");
 
       int mode = static_cast<int>(s_mode);
@@ -441,14 +442,14 @@ namespace OptiScalerBridge
 
       int upscaler_model = static_cast<int>(s_upscaler_model);
       static const char* upscaler_items[] = { "DLSS", "FSR", "XeSS" };
-      if (ImGui::Combo("OptiScaler upscaler", &upscaler_model, upscaler_items, static_cast<int>(std::size(upscaler_items))))
+      if (ImGui::Combo("Upscaler model (Luma -> OptiScaler)", &upscaler_model, upscaler_items, static_cast<int>(std::size(upscaler_items))))
       {
          s_upscaler_model = static_cast<UpscalerModel>(upscaler_model);
          ApplySettings();
       }
       if (ImGui::IsItemHovered())
       {
-         ImGui::SetTooltip("The SR model OptiScaler substitutes for Luma's NGX/DLSS dispatch. Luma's SR mode is set automatically by the Mode control above.");
+         ImGui::SetTooltip("This is the only upscaler selection you should change. Luma writes it to OptiScaler as the DLSS/FSR/XeSS backend and sets the NGX dispatch automatically; do not select an upscaler in the game's graphics settings.");
       }
 
       int latency_mode = static_cast<int>(s_latency_mode);
@@ -637,6 +638,10 @@ struct GameDeviceDataPersona5Royal final : public GameDeviceData
    ComPtr<ID3D11UnorderedAccessView> resolve_texture_uav;
    ComPtr<ID3D11Texture2D> sr_output_probe_staging;
    bool sr_output_probe_done = false;
+   bool sr_output_probe_failed = false;
+   uint32_t sr_output_probe_frame = 0;
+   uint32_t sr_output_probe_width = 0;
+   uint32_t sr_output_probe_height = 0;
    ComPtr<ID3D11Texture2D> merged_texture;
    ComPtr<ID3D11UnorderedAccessView> merged_texture_uav;
    ComPtr<ID3D11ShaderResourceView> merged_texture_srv;
@@ -800,6 +805,8 @@ public:
          cb_luma_global_settings.GameSettings.InvRenderScale = 1.0f / cb_luma_global_settings.GameSettings.RenderScale;
          device_data.cb_luma_global_settings_dirty = true;
          game_device_data.sr_output_probe_done = false;
+         game_device_data.sr_output_probe_failed = false;
+         game_device_data.sr_output_probe_frame = 0;
          {
             D3D11_TEXTURE2D_DESC motion_vector_desc;
             motion_vector_desc.Width = width;
@@ -1547,7 +1554,7 @@ public:
 
    static void ClearSrOutputForProbe(ID3D11DeviceContext* context, GameDeviceDataPersona5Royal& game_device_data)
    {
-      if (!game_device_data.resolve_texture_uav || game_device_data.sr_output_probe_done)
+      if (!game_device_data.resolve_texture_uav)
          return;
 
       const UINT sentinel[4] = {sr_output_sentinel, sr_output_sentinel, sr_output_sentinel, sr_output_sentinel};
@@ -1684,31 +1691,52 @@ public:
                draw_data.vert_fov = game_device_data.fov;
                draw_data.reset = device_data.force_reset_sr;
 
-               const bool probe_sr_output = !game_device_data.sr_output_probe_done;
+               // OptiScaler can report success without writing the caller's output texture, and a
+               // backend/feature can change after the first successful probe. Re-check periodically
+               // and whenever the output size changes, not just once for the whole session.
+               const bool probe_sr_output = !game_device_data.sr_output_probe_done ||
+                  (game_device_data.sr_output_probe_frame++ % 60) == 0 ||
+                  game_device_data.sr_output_probe_width != game_device_data.upscale_resolution.x ||
+                  game_device_data.sr_output_probe_height != game_device_data.upscale_resolution.y;
+
+               game_device_data.sr_output_probe_width = game_device_data.upscale_resolution.x;
+               game_device_data.sr_output_probe_height = game_device_data.upscale_resolution.y;
+
                if (probe_sr_output)
                   ClearSrOutputForProbe(native_device_context.get(), game_device_data);
 
                upscale_succeeded = sr_implementations[device_data.sr_type]->Draw(sr_instance_data, native_device_context.get(), draw_data);
 
-               // Some OptiScaler paths return NGX success without writing the caller's output
-               // texture. Prove the first real output before trusting resolve_texture.
-               if (upscale_succeeded && probe_sr_output)
+               if (probe_sr_output)
                {
-                  if (ProbeSrOutputWasWritten(native_device_context.get(), game_device_data))
+                  const bool backend_succeeded = upscale_succeeded;
+                  const bool output_written = backend_succeeded && ProbeSrOutputWasWritten(native_device_context.get(), game_device_data);
+
+                  game_device_data.sr_output_probe_done = true;
+                  game_device_data.sr_output_probe_failed = !output_written;
+                  upscale_succeeded = output_written;
+
+                  static bool probe_logged = false;
+                  if (!probe_logged)
                   {
-                     game_device_data.sr_output_probe_done = true;
+                     probe_logged = true;
+                     const std::wstring backend_wide = OptiScalerBridge::ReadIni(L"Upscalers", L"Dx11Upscaler");
+                     const std::string backend(backend_wide.begin(), backend_wide.end());
+                     const auto level = output_written ? reshade::log::level::info : reshade::log::level::warning;
+                     reshade::log::message(level,
+                        "[Luma] SR output probe: backend=%s, backendResult=%s, outputWritten=%s, render=%ux%u, output=%ux%u, srType=%d%s",
+                        backend.c_str(),
+                        backend_succeeded ? "success" : "failure",
+                        output_written ? "true" : "false",
+                        game_device_data.render_resolution.x, game_device_data.render_resolution.y,
+                        game_device_data.upscale_resolution.x, game_device_data.upscale_resolution.y,
+                        static_cast<int>(device_data.sr_type),
+                        output_written ? "" : "; showing the unscaled scene instead");
                   }
-                  else
-                  {
-                     upscale_succeeded = false;
-                     static bool warned = false;
-                     if (!warned)
-                     {
-                        warned = true;
-                        reshade::log::message(reshade::log::level::warning,
-                           "[Luma] SR backend reported success but did not write its output texture; showing the unscaled scene instead.");
-                     }
-                  }
+               }
+               else if (game_device_data.sr_output_probe_failed)
+               {
+                  upscale_succeeded = false;
                }
 
                game_device_data.has_drawn_upscaling = upscale_succeeded;
