@@ -31,12 +31,12 @@ namespace OptiScalerBridge
       UpscalingAndFrameGeneration
    };
 
+   // Only FSR FG is shipped in this package. DLSS FG needs NVIDIA Streamline runtime files and
+   // is not supported by Streamline on RTX 20/30; XeSS FG was already removed as unreliable.
    enum class FrameGeneration : int
    {
       Off,
-      FSRFG,
-      DLSSG,
-      XeFG
+      FSRFG
    };
 
    enum class UpscalerModel : int
@@ -197,11 +197,9 @@ namespace OptiScalerBridge
 
    static FrameGeneration FrameGenerationFromString(const std::wstring& value)
    {
-      if (value == L"DLSSG") return FrameGeneration::DLSSG;
-      // XeSS frame generation is no longer offered in the Luma UI. Migrate old configs to the
-      // default FSR FG backend instead of silently re-enabling an unsupported output mode.
-       if (value == L"XeFG") return FrameGeneration::FSRFG;
-      if (value == L"FSRFG") return FrameGeneration::FSRFG;
+      // Neither DLSS FG nor XeSS FG is offered in the Luma UI. Migrate old configs to the default
+      // FSR FG backend instead of silently re-enabling an unsupported output mode.
+      if (value == L"DLSSG" || value == L"XeFG" || value == L"FSRFG") return FrameGeneration::FSRFG;
       return FrameGeneration::Off;
    }
 
@@ -253,14 +251,7 @@ namespace OptiScalerBridge
          effective_fg = FrameGeneration::Off;
       }
 
-      const wchar_t* fg_output = L"NoFG";
-      switch (effective_fg)
-      {
-      case FrameGeneration::FSRFG: fg_output = L"FSRFG"; break;
-      case FrameGeneration::DLSSG: fg_output = L"DLSSG"; break;
-      case FrameGeneration::XeFG: fg_output = L"XeFG"; break;
-      case FrameGeneration::Off: break;
-      }
+      const wchar_t* fg_output = effective_fg == FrameGeneration::FSRFG ? L"FSRFG" : L"NoFG";
 
       const wchar_t* upscaler = L"dlss";
       switch (s_upscaler_model)
@@ -367,15 +358,13 @@ namespace OptiScalerBridge
          }
       }
 
-      if (reshade::get_config_value(runtime, NAME, "OptiFrameGeneration", frame_generation) &&
-          frame_generation >= static_cast<int>(FrameGeneration::Off) &&
-          frame_generation <= static_cast<int>(FrameGeneration::XeFG))
+      if (reshade::get_config_value(runtime, NAME, "OptiFrameGeneration", frame_generation))
       {
-         // "XeSS Frame Generation" was removed from the Luma UI. XeSS is still available as an
-         // upscaler, but the old FG value must not survive a config load.
-          s_frame_generation = frame_generation == static_cast<int>(FrameGeneration::XeFG)
-             ? FrameGeneration::FSRFG
-             : static_cast<FrameGeneration>(frame_generation);
+         // Older builds saved 2 for DLSS FG and 3 for XeSS FG. Neither is offered now, so migrate
+         // every enabled value to FSR FG instead of letting an unsupported backend come back.
+         s_frame_generation = frame_generation == static_cast<int>(FrameGeneration::Off)
+            ? FrameGeneration::Off
+            : FrameGeneration::FSRFG;
       }
       else
       {
@@ -428,16 +417,12 @@ namespace OptiScalerBridge
          ImGui::SetTooltip("This is the only mode control you need. Luma automatically selects the DLSS SR dispatch OptiScaler intercepts.\nFrame generation only uses DLAA when P5R is rendering at output resolution.");
       }
 
-      int frame_generation = s_frame_generation == FrameGeneration::DLSSG ? 1 : 0;
-      static const char* frame_generation_items[] = { "FSR Frame Generation", "DLSS Frame Generation" };
-      if (ImGui::Combo("FG backend", &frame_generation, frame_generation_items, static_cast<int>(std::size(frame_generation_items))))
-      {
-         s_frame_generation = frame_generation == 1 ? FrameGeneration::DLSSG : FrameGeneration::FSRFG;
-         ApplySettings();
-      }
+      ImGui::Text("FG backend");
+      ImGui::SameLine();
+      ImGui::TextDisabled("FSR Frame Generation (only supported backend)");
       if (ImGui::IsItemHovered())
       {
-         ImGui::SetTooltip("OptiScaler generates the extra frames from Luma's depth, motion vectors and HUDless scene colour.\nXeSS is available under 'OptiScaler upscaler'; it is not offered as a frame-generation backend.");
+         ImGui::SetTooltip("Only FSR FG is shipped in this package. It generates frames from Luma's depth, motion vectors and HUDless scene colour.\nDLSS FG requires NVIDIA Streamline and is not supported on RTX 20/30; XeSS is upscaling-only here.");
       }
 
       int upscaler_model = static_cast<int>(s_upscaler_model);

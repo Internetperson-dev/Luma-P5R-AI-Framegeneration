@@ -68,7 +68,7 @@ Luma's **Settings** tab is now the only control surface. Its **OptiScaler integr
 exposes:
 
 - Mode: Off / Upscaling only / Frame generation only / Upscaling + frame generation
-- FG backend: FSR FG / DLSS FG (XeSS is upscaling only)
+- FG backend: FSR FG only (DLSS FG needs Streamline and is not supported on RTX 20/30; XeSS is upscaling only)
 - Upscaler model (Luma -> OptiScaler): DLSS / FSR / XeSS
 - Low latency: Off / Auto / Reflex / Anti-Lag 2 / XeLL
 
